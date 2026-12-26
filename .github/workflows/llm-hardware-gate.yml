@@ -1,7 +1,7 @@
 name: LLM Hardware Fit & Smoke Gate
 
-# Enterprise tip: in production forks, pin third-party actions to full commit SHAs
-# instead of mutable tags like @v4. Dependabot (.github/dependabot.yml) keeps them current.
+# All third-party GitHub Actions are pinned to immutable commit SHAs.
+# Dependabot (.github/dependabot.yml) keeps them current.
 on:
   pull_request:
     paths:
@@ -18,6 +18,18 @@ on:
         description: "Run inference smoke test against the selected provider"
         type: boolean
         default: false
+      run_kernel_lean:
+        description: "Install Lean 4 via elan (cached) and require full kernel checking"
+        type: boolean
+        default: false
+      lean_version:
+        description: "Lean 4 toolchain version tag when run_kernel_lean is true"
+        type: string
+        default: "v4.37.1"
+      lean_spec_path:
+        description: "Optional path to a .lean file to kernel-check when run_kernel_lean is true"
+        type: string
+        default: ""
       provider:
         description: "Inference provider: mlx, ollama, or openai_compat"
         type: string
@@ -40,6 +52,18 @@ on:
         description: "Run inference smoke test against the selected provider"
         type: boolean
         default: false
+      run_kernel_lean:
+        description: "Install Lean 4 via elan (cached) and require full kernel checking"
+        type: boolean
+        default: false
+      lean_version:
+        description: "Lean 4 toolchain version tag when run_kernel_lean is true"
+        type: string
+        default: "v4.37.1"
+      lean_spec_path:
+        description: "Optional path to a .lean file to kernel-check when run_kernel_lean is true"
+        type: string
+        default: ""
       provider:
         description: "Inference provider: mlx, ollama, or openai_compat"
         type: string
@@ -76,7 +100,31 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Cache Lean 4 (elan) toolchain
+        if: ${{ inputs.run_kernel_lean }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ inputs.lean_version || 'v4.37.1' }}
+
+      - name: Install Lean 4 via elan
+        if: ${{ inputs.run_kernel_lean }}
+        env:
+          LEAN_VERSION: ${{ inputs.lean_version || 'v4.37.1' }}
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="leanprover/lean4:${LEAN_VERSION}"
+          if [ ! -x "${HOME}/.elan/bin/elan" ]; then
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain "${TOOLCHAIN}"
+          else
+            "${HOME}/.elan/bin/elan" toolchain install "${TOOLCHAIN}"
+            "${HOME}/.elan/bin/elan" default "${TOOLCHAIN}"
+          fi
+          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.elan/bin/lean" --version
 
       - name: Install llmfit (SHA-256 verified)
         run: |
@@ -133,21 +181,34 @@ jobs:
             --model "${{ inputs.model_id || 'mlx-community/DeepSeek-Prover-V2-7B-4bit' }}" \
             --report reports/smoke-report.json
 
-      - name: "Run Lean 4 check on smoke-test output (rejects sorry/admit; uses lean if installed)"
+      - name: "Run Lean 4 check on smoke-test output (rejects sorry/admit; kernel check when enabled)"
         if: ${{ inputs.run_smoke_test }}
+        env:
+          REQUIRE_LEAN: ${{ inputs.run_kernel_lean && '1' || '0' }}
         run: |
           python3 -c "
-          import json, pathlib, subprocess, sys
+          import json, os, pathlib, subprocess, sys
           data = json.loads(pathlib.Path('reports/smoke-report.json').read_text())
           preview = (data.get('smoke_test') or {}).get('output_preview', '')
           tmp = pathlib.Path('reports/smoke-preview.md')
           tmp.write_text(preview)
-          sys.exit(subprocess.call([sys.executable, 'scripts/verify_lean.py', '--from-text', str(tmp), '--report', 'reports/lean-verify-report.json']))
+          cmd = [sys.executable, 'scripts/verify_lean.py', '--from-text', str(tmp), '--report', 'reports/lean-verify-report.json']
+          if os.environ.get('REQUIRE_LEAN') == '1':
+              cmd.append('--require-lean')
+          sys.exit(subprocess.call(cmd))
           "
+
+      - name: Run Lean 4 kernel check on companion spec
+        if: ${{ inputs.run_kernel_lean && inputs.lean_spec_path != '' }}
+        run: |
+          python3 scripts/verify_lean.py \
+            --file "${{ inputs.lean_spec_path }}" \
+            --require-lean \
+            --report reports/lean-spec-report.json
 
       - name: Upload CI gate report artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llm-gate-reports
           path: reports/*.json

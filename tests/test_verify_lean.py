@@ -105,3 +105,97 @@ def test_companion_specs_bad_rejected_and_good_clean():
 
     good_src = (ROOT / "demo" / "lean" / "good_email_spec.lean").read_text(encoding="utf-8")
     assert mod.find_forbidden_tokens(good_src) == []
+
+
+def test_passed_result_redacts_absolute_lean_bin(monkeypatch):
+    monkeypatch.setattr(mod, "resolve_lean_bin", lambda _: "/Users/someone/.elan/bin/lean")
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, "", ""),
+    )
+    res = mod.verify_lean_source("theorem ok : True := trivial\n")
+    assert res["status"] == "passed"
+    assert res["lean_bin"] == "lean"
+
+
+def test_repair_lean_proof_no_retry_when_already_passing(monkeypatch):
+    monkeypatch.setattr(mod, "resolve_lean_bin", lambda _: "/usr/bin/lean")
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, "", ""),
+    )
+    calls = []
+
+    def gen(prompt):
+        calls.append(prompt)
+        return {"status": "passed", "output": ""}
+
+    res = mod.repair_lean_proof("theorem ok : True := trivial\n", gen, max_retries=3)
+    assert res["status"] == "passed"
+    assert res["repaired"] is False
+    assert res["attempts_count"] == 1
+    assert calls == []
+
+
+def test_repair_lean_proof_fixes_sorry_and_compiler_error(monkeypatch):
+    monkeypatch.setattr(mod, "resolve_lean_bin", lambda _: "/usr/bin/lean")
+    run_outputs = [
+        subprocess.CompletedProcess(["lean"], 1, "unknown tactic 'bad_tactic'", ""),
+        subprocess.CompletedProcess(["lean"], 0, "", ""),
+    ]
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **kw: run_outputs.pop(0))
+
+    seen_prompts: list[str] = []
+    llm_replies = [
+        "```lean4\ntheorem ok : 1 + 1 = 2 := by bad_tactic\n```",
+        "```lean4\ntheorem ok : 1 + 1 = 2 := by decide\n```",
+    ]
+
+    def gen(prompt):
+        seen_prompts.append(prompt)
+        return {"status": "passed", "output": llm_replies.pop(0)}
+
+    res = mod.repair_lean_proof(
+        "theorem ok : 1 + 1 = 2 := by sorry\n",
+        gen,
+        max_retries=3,
+    )
+    assert res["status"] == "passed"
+    assert res["repaired"] is True
+    assert res["attempts_count"] == 3
+    assert "sorry" in seen_prompts[0]
+    assert "unknown tactic 'bad_tactic'" in seen_prompts[1]
+    assert "decide" in res["final_source"]
+
+
+def test_repair_lean_proof_exhausts_retries(monkeypatch):
+    monkeypatch.setattr(mod, "resolve_lean_bin", lambda _: "/usr/bin/lean")
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 1, "type mismatch", ""),
+    )
+    calls = 0
+
+    def gen(prompt):
+        nonlocal calls
+        calls += 1
+        return {"status": "passed", "output": "```lean4\ntheorem nope : 1 = 2 := rfl\n```"}
+
+    res = mod.repair_lean_proof("theorem nope : 1 = 2 := rfl\n", gen, max_retries=2)
+    assert res["status"] == "failed"
+    assert res["repaired"] is False
+    assert res["attempts_count"] == 3
+    assert calls == 2
+
+
+def test_repair_lean_proof_stops_on_llm_failure(monkeypatch):
+    def gen(prompt):
+        return {"status": "failed", "reason": "connection refused"}
+
+    res = mod.repair_lean_proof("theorem bad : False := by sorry\n", gen, max_retries=3)
+    assert res["status"] == "failed"
+    assert res["attempts_count"] == 1
+    assert res["attempts"][0]["repair_error"] == "connection refused"

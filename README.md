@@ -1,13 +1,18 @@
 # proofgate
 
+[![CI](https://github.com/jcopps/proofgate/actions/workflows/ci.yml/badge.svg)](https://github.com/jcopps/proofgate/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/tag/jcopps/proofgate?label=release)](https://github.com/jcopps/proofgate/releases/tag/v0.1.0)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
 **Gate software releases with mathematical verification using open-source LLMs.**
 
 `proofgate` helps engineering teams gate pull requests and software releases using **deterministic invariant checks** and **open-source prover LLMs** (defaulting to `DeepSeek-Prover-V2-7B-4bit`) that diagnose failing edge cases and draft Lean 4 theorem specifications.
 
 - **Today (3-stage gate):**
-  1. **Stage 1 — Deterministic contract tests:** Enforces concrete edge-case invariants directly against the real executable code.
-  2. **Stage 2 — Open-source prover LLM (`DeepSeek-Prover-V2-7B-4bit` by default):** Diagnoses violated invariants and drafts Lean 4 theorem specs via swappable backends (**`mlx`**, **`ollama`**, or any **OpenAI-compatible** endpoint).
-  3. **Stage 3 — Lean 4 verification (`scripts/verify_lean.py`):** Rejects unverified/unsafe proof holes (`sorry`, `admit`, `axiom`, `unsafe`, `implemented_by`, `@[extern]`) and runs the real **`lean` kernel compiler** whenever Lean 4 is installed.
+  1. **Stage 1 — Deterministic contract tests & property-based fuzzing:** Enforces concrete edge-case invariants directly against real code (`pytest` / `hypothesis` for Python, `node --test` for JS/TS, `go test` for Go).
+  2. **Stage 2 — Open-source prover LLM (`DeepSeek-Prover-V2-7B-4bit` by default):** Diagnoses violated invariants on any file or PR diff and drafts Lean 4 theorem specs + fuzz tests via swappable backends (**`mlx`**, **`ollama`**, or any **OpenAI-compatible** endpoint).
+  3. **Stage 3 — Lean 4 verification + closed-loop proof repair (`scripts/verify_lean.py`):** Rejects unverified/unsafe proof holes (`sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, `implemented_by`, `@[extern]`), runs the real **`lean` kernel compiler** whenever Lean 4 is installed, and optionally feeds compiler errors back into the prover LLM (`--repair-retries 1..3`) until the proof compiles cleanly.
 - **How it runs:** Pre-flight hardware/license gating uses [`llmfit`](https://github.com/AlexsJones/llmfit) so models fit your CI runners before weights are downloaded.
 
 ```mermaid
@@ -137,28 +142,67 @@ python3 scripts/check_llm_fit.py \
 
 `scripts/check_llm_fit.py` is **100% Python stdlib** — copy that single file into any repo and run it with zero extra packages.
 
-### Option C — Full Ephemeral MLX Smoke Test *(default provider, fully removable)*
+### Option C — One-Command Isolated Sandbox *(default MLX provider + optional Lean 4 & Hypothesis)*
 
-Keeps the virtual environment, `uv` cache, **and** Hugging Face weights inside one removable directory (`.sandbox-prover-v2/`):
+Keeps the virtual environment, `uv` cache, Hugging Face weights, **and** optional Lean 4 toolchain inside one removable directory (`.sandbox-prover-v2/`):
 
 ```bash
-# 1. Create an isolated sandbox (nothing touches ~/.cache/huggingface)
-export SANDBOX_DIR="$PWD/.sandbox-prover-v2"
-mkdir -p "$SANDBOX_DIR/.hf_cache"
-UV_CACHE_DIR="$SANDBOX_DIR/.uv_cache" uv venv "$SANDBOX_DIR/.venv"
-UV_CACHE_DIR="$SANDBOX_DIR/.uv_cache" uv pip install --python "$SANDBOX_DIR/.venv/bin/python" mlx-lm
+# 1. Bootstrap isolated sandbox (add --with-lean and/or --with-hypothesis as needed;
+#    use --no-mlx on Linux or API-only machines)
+bash scripts/setup_sandbox.sh --with-lean --with-hypothesis
 
 # 2. Run the policy gate + real MLX inference smoke test
-"$SANDBOX_DIR/.venv/bin/python" scripts/check_llm_fit.py \
+.sandbox-prover-v2/.venv/bin/python scripts/check_llm_fit.py \
   --policy configs/policy.example.json \
   --smoke-test \
-  --sandbox-dir "$SANDBOX_DIR"
+  --sandbox-dir .sandbox-prover-v2
 
-# 3. Run the email validation demo with the cached model
-"$SANDBOX_DIR/.venv/bin/python" demo/run_demo.py --all
+# 3. Run the email validation demo (auto-detects .sandbox-prover-v2/.lean4/)
+.sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all --repair-retries 2
 
-# 4. Delete everything cleanly when you're done (reclaims ~4.3 GB)
+# 4. Delete everything cleanly when you're done (reclaims ~4.3+ GB)
 bash cleanup.sh
+```
+
+### Option D — PR Diff / Generic-Target Mode *(any Python, JS/TS, or Go file or diff)*
+
+Analyze any source file or pull request diff, propose edge-case invariants + property-based fuzz tests + a Lean 4 spec, and run closed-loop proof repair:
+
+```bash
+# Preview prompt + verify a companion Lean 4 spec (no LLM required)
+python3 scripts/verify_target.py \
+  --file demo/good_email_validator.py \
+  --spec demo/lean/good_email_spec.lean \
+  --prompt-only
+
+# Gate a git diff with a live prover LLM + up to 3 Lean 4 repair retries
+.sandbox-prover-v2/.venv/bin/python scripts/verify_target.py \
+  --git-diff origin/main...HEAD \
+  --repair-retries 3 \
+  --report reports/target-report.json \
+  --markdown-report reports/target-report.md
+
+# Run a trusted property-based fuzz test file alongside verification
+python3 scripts/verify_target.py \
+  --file path/to/module.py \
+  --fuzz-file tests/test_properties.py \
+  --run-fuzz \
+  --prompt-only
+```
+
+> **Security note:** `verify_target.py` only executes trusted user-supplied `--fuzz-file` suites when `--run-fuzz` is passed. LLM-generated Python Hypothesis tests are **never** executed automatically unless you explicitly opt in with `--execute-generated-fuzz`.
+
+### Closed-Loop Proof Repair (`scripts/verify_lean.py`)
+
+Feed static bypass rejections (`sorry`, `admit`, `native_decide`, `axiom`, `unsafe`) and exact `lean` compiler diagnostics back into the prover LLM until the proof compiles cleanly or retries are exhausted:
+
+```bash
+python3 scripts/verify_lean.py \
+  --file path/to/spec.lean \
+  --repair-retries 3 \
+  --provider ollama \
+  --model qwen2.5-coder:7b \
+  --report reports/lean-repair-report.json
 ```
 
 ---
@@ -291,18 +335,21 @@ on:
   workflow_dispatch:
 
 jobs:
-  # Default: MLX on Apple Silicon runner
+  # Default: MLX on Apple Silicon runner (+ optional cached Lean 4 kernel checking)
   gate-mlx:
-    uses: jcopps/proofgate/.github/workflows/llm-hardware-gate.yml@main
+    uses: jcopps/proofgate/.github/workflows/llm-hardware-gate.yml@v0.1.0
     with:
       policy_path: configs/policy.example.json
       run_smoke_test: false # set true for nightly/release smoke tests
+      run_kernel_lean: true # installs cached Lean 4 via elan and passes --require-lean
+      lean_version: v4.37.1
+      lean_spec_path: demo/lean/good_email_spec.lean # optional
       provider: mlx
       model_id: mlx-community/DeepSeek-Prover-V2-7B-4bit
 
   # Or override provider/model/endpoint (e.g. vLLM / OpenAI-compatible gateway)
   gate-api:
-    uses: jcopps/proofgate/.github/workflows/llm-hardware-gate.yml@main
+    uses: jcopps/proofgate/.github/workflows/llm-hardware-gate.yml@v0.1.0
     with:
       run_smoke_test: true
       provider: openai_compat
@@ -373,11 +420,14 @@ Validated against [`configs/policy.schema.json`](configs/policy.schema.json):
 │       └── email-validation-evidence.json
 ├── scripts/
 │   ├── check_llm_fit.py                # Stdlib-only policy gate + swappable provider runner
-│   └── verify_lean.py                  # Stdlib-only Lean 4 proof-hole & kernel verifier
+│   ├── setup_sandbox.sh                # One-command isolated MLX + optional Lean 4 / Hypothesis setup
+│   ├── verify_lean.py                  # Stdlib-only Lean 4 verifier + closed-loop proof repair
+│   └── verify_target.py                # Generic file / PR diff mode + property-based fuzz runner
 ├── tests/
 │   ├── test_check_llm_fit.py
 │   ├── test_demo_validators.py
-│   └── test_verify_lean.py
+│   ├── test_verify_lean.py
+│   └── test_verify_target.py
 ├── cleanup.sh
 ├── pyproject.toml
 ├── CONTRIBUTING.md
