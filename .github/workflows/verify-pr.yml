@@ -1,0 +1,93 @@
+name: PR Verification Gate
+
+on:
+  pull_request:
+    paths:
+      - "**/*.py"
+  workflow_dispatch:
+    inputs:
+      diff_spec:
+        description: "Git diff range to verify (e.g. HEAD~1..HEAD)"
+        type: string
+        default: "HEAD~1..HEAD"
+      provider:
+        description: "Inference provider: openai_compat, ollama, or mlx"
+        type: string
+        default: "openai_compat"
+      model_id:
+        description: "Target model ID"
+        type: string
+        default: "gpt-4o-mini"
+      base_url:
+        description: "Endpoint URL for ollama or openai_compat"
+        type: string
+        default: "https://api.openai.com/v1"
+  workflow_call:
+    inputs:
+      provider:
+        type: string
+        default: "mlx"
+      model_id:
+        type: string
+        default: "mlx-community/DeepSeek-Prover-V2-7B-4bit"
+      base_url:
+        type: string
+        default: ""
+    secrets:
+      OPENAI_API_KEY:
+        required: false
+
+concurrency:
+  group: verify-pr-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run end-to-end PR verification
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PROOFGATE_BASE_URL: ${{ inputs.base_url }}
+          PROVIDER: ${{ inputs.provider || 'openai_compat' }}
+          MODEL_ID: ${{ inputs.model_id || 'gpt-4o-mini' }}
+          DIFF_SPEC: ${{ inputs.diff_spec || format('origin/{0}...HEAD', github.base_ref) }}
+        run: |
+          if [ "${PROVIDER}" = "openai_compat" ] && [ -z "${OPENAI_API_KEY}" ] && [ -z "${PROOFGATE_BASE_URL}" ]; then
+            echo "Skipping remote PR verification: OPENAI_API_KEY secret not configured."
+            exit 0
+          fi
+          python3 scripts/verify_pr.py \
+            --git-diff "${DIFF_SPEC}" \
+            --provider "${PROVIDER}" \
+            --model "${MODEL_ID}" \
+            --verify-lean \
+            --report-json reports/pr-verification.json \
+            --report-md reports/pr-verification.md \
+            --emit-pytest reports/test_proofgate_generated.py
+
+      - name: Upload PR verification evidence and generated regression tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofgate-pr-verification
+          path: |
+            reports/pr-verification.json
+            reports/pr-verification.md
+            reports/test_proofgate_generated.py
+          if-no-files-found: warn

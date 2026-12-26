@@ -29,6 +29,48 @@ flowchart LR
 
 ---
 
+## End-to-End Verification on *Any* PR (`scripts/verify_pr.py`)
+
+No hand-written per-file tests required. Point `verify_pr.py` at **any git diff or Python file** (simple or complex):
+
+```bash
+# Verify a git PR diff (automatically finds and risk-ranks changed functions)
+python3 scripts/verify_pr.py --git-diff origin/main...HEAD --verify-lean
+
+# Or verify a single file with the local MLX prover model
+.sandbox-prover-v2/.venv/bin/python scripts/verify_pr.py \
+  --file demo/pr_examples/pricing_bug.py \
+  --verify-lean
+
+# Or swap providers (Ollama / OpenAI-compatible gateway)
+OPENAI_API_KEY="sk-..." python3 scripts/verify_pr.py \
+  --git-diff origin/main...HEAD \
+  --provider openai_compat --model gpt-4o-mini
+```
+
+**What it does automatically:**
+1. Parses the diff with Python `ast` and ranks changed functions by risk (branches, loops, exceptions, sensitive domains like auth/pricing/SQL/parsing).
+2. Prompts the open-source prover LLM to propose **adversarial edge-case probes** + boolean invariants (with fallback parsing if a reasoning model emits markdown instead of JSON, and **zero silent PASS** if 0 probes parse).
+3. Safety-checks every expression via AST allowlist (blocks `import`, `eval`, `exec`, `open`, `os`/`sys`/`subprocess`, dunders) and runs each probe in an **isolated subprocess** with a timeout against the **real** code.
+4. Optionally runs `scripts/verify_lean.py` on any generated Lean 4 theorem blocks.
+5. Writes a PR-ready Markdown report (`reports/pr-verification.md` + `$GITHUB_STEP_SUMMARY`), JSON evidence, and a **runnable `pytest` regression suite** (`reports/test_proofgate_generated.py`).
+
+### Real Counterexample Discovery on `demo/pr_examples/pricing_bug.py`
+
+With **zero hand-written tests**, `mlx-community/DeepSeek-Prover-V2-7B-4bit` analyzed [`pricing_bug.py`](demo/pr_examples/pricing_bug.py), executed 5 probes in isolated subprocesses, **blocked the run (`exit 1`)**, and emitted [`demo/evidence/test_pricing_bug_generated.py`](demo/evidence/test_pricing_bug_generated.py):
+
+| Probe Input | Invariant | Actual Result | Gate |
+| --- | --- | --- | --- |
+| `subtotal=100, discount_pct=150` | `result >= 0` | **`-50.0`** | **FAIL** |
+| `subtotal=100, discount_pct=0, coupon_amount=1000` | `result >= 0` | **`-900.0`** | **FAIL** |
+| `subtotal=100, discount_pct=0, coupon_amount=10000` | `result >= 0` | **`-9900.0`** | **FAIL** |
+| `subtotal=100, discount_pct=0, coupon_amount=100000` | `result >= 0` | **`-99900.0`** | **FAIL** |
+| `subtotal=100, discount_pct=0, coupon_amount=1000000` | `result >= 0` | **`-999900.0`** | **FAIL** |
+
+Full unedited output: [`demo/evidence/PR_VERIFICATION_DEMO.md`](demo/evidence/PR_VERIFICATION_DEMO.md).
+
+---
+
 ## Sample Output
 
 ### Real Demo Run — 3-Stage Email Validation Gate (Apple M3 Pro, 18 GB)
