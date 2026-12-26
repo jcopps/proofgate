@@ -1,0 +1,112 @@
+{
+  "timestamp_utc": "2026-12-26T10:27:08Z",
+  "provider": "mlx",
+  "model": "mlx-community/DeepSeek-Prover-V2-7B-4bit",
+  "overall_status": "fail",
+  "totals": {
+    "probes_run": 5,
+    "passed": 0,
+    "failed": 5,
+    "skipped": 0
+  },
+  "functions": [
+    {
+      "function": {
+        "file": "demo/pr_examples/pricing_bug.py",
+        "name": "calculate_checkout_total",
+        "qualname": "calculate_checkout_total",
+        "lineno": 6,
+        "end_lineno": 19,
+        "signature": "def calculate_checkout_total(subtotal: float, discount_pct: float=0.0, coupon_amount: float=0.0, tax_rate: float=0.0) -> float",
+        "source": "def calculate_checkout_total(\n    subtotal: float,\n    discount_pct: float = 0.0,\n    coupon_amount: float = 0.0,\n    tax_rate: float = 0.0,\n) -> float:\n    \"\"\"Compute final checkout total after percentage discount, flat coupon, and tax.\n\n    Buggy on purpose:\n      1. Allows stacking discount_pct + coupon_amount below 0 (negative total / store owes buyer money!).\n      2. Does not reject negative subtotal, discount_pct > 100, or negative tax_rate.\n    \"\"\"\n    discounted = subtotal * (1.0 - discount_pct / 100.0) - coupon_amount\n    return round(discounted * (1.0 + tax_rate), 2)",
+        "risk_score": 10,
+        "risk_reasons": [
+          "sensitive domain: discount, tax, total"
+        ],
+        "is_method": false
+      },
+      "summary": "Find 5 adversarial edge-case probes that expose bugs (negative, boundary, stacking, empty, overflow).",
+      "status": "fail",
+      "passed": 0,
+      "failed": 5,
+      "skipped": 0,
+      "probes": [
+        {
+          "name": "case_name",
+          "category": "negative|boundary|stacking|empty|normal",
+          "args": [],
+          "kwargs": {
+            "subtotal": 100,
+            "discount_pct": 150
+          },
+          "invariant": "result >= 0",
+          "result": "-50.0",
+          "status": "fail",
+          "reason": "invariant violated: `result >= 0` failed for result=-50.0"
+        },
+        {
+          "name": "case_name",
+          "category": "negative|boundary|stacking|empty|normal",
+          "args": [],
+          "kwargs": {
+            "subtotal": 100,
+            "discount_pct": 0,
+            "coupon_amount": 1000
+          },
+          "invariant": "result >= 0",
+          "result": "-900.0",
+          "status": "fail",
+          "reason": "invariant violated: `result >= 0` failed for result=-900.0"
+        },
+        {
+          "name": "case_name",
+          "category": "negative|boundary|stacking|empty|normal",
+          "args": [],
+          "kwargs": {
+            "subtotal": 100,
+            "discount_pct": 0,
+            "coupon_amount": 10000
+          },
+          "invariant": "result >= 0",
+          "result": "-9900.0",
+          "status": "fail",
+          "reason": "invariant violated: `result >= 0` failed for result=-9900.0"
+        },
+        {
+          "name": "case_name",
+          "category": "negative|boundary|stacking|empty|normal",
+          "args": [],
+          "kwargs": {
+            "subtotal": 100,
+            "discount_pct": 0,
+            "coupon_amount": 100000
+          },
+          "invariant": "result >= 0",
+          "result": "-99900.0",
+          "status": "fail",
+          "reason": "invariant violated: `result >= 0` failed for result=-99900.0"
+        },
+        {
+          "name": "case_name",
+          "category": "negative|boundary|stacking|empty|normal",
+          "args": [],
+          "kwargs": {
+            "subtotal": 100,
+            "discount_pct": 0,
+            "coupon_amount": 1000000
+          },
+          "invariant": "result >= 0",
+          "result": "-999900.0",
+          "status": "fail",
+          "reason": "invariant violated: `result >= 0` failed for result=-999900.0"
+        }
+      ],
+      "model_error": null,
+      "model_output_preview": null,
+      "model_tps": 28.92,
+      "model_gen_seconds": 15.15,
+      "lean_theorem": null,
+      "lean_check": null
+    }
+  ]
+}

@@ -26,7 +26,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 FENCE_RE = re.compile(r"```(?:lean4|lean)\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -222,10 +222,147 @@ def verify_lean_source(
         "source": label,
         "kernel_checked": True,
         "forbidden_tokens": [],
-        "lean_bin": resolved_lean,
+        "lean_bin": _display_path(resolved_lean),
         "exit_code": 0,
         "elapsed_seconds": elapsed,
         "compiler_output": combined[:2000],
+    }
+
+
+def extract_repair_candidate(model_output: str) -> str:
+    """Extract the Lean 4 candidate proof from an LLM repair response."""
+    blocks = extract_lean_blocks(model_output)
+    if blocks:
+        return blocks[-1]
+    stripped = model_output.strip()
+    if any(kw in stripped for kw in ("theorem ", "lemma ", "def ", "example ", "import ")):
+        return stripped
+    return ""
+
+
+def build_repair_prompt(
+    source: str,
+    verification: dict[str, Any],
+    *,
+    attempt: int,
+    max_retries: int,
+) -> str:
+    """Build a focused prompt feeding Lean 4 static/compiler errors back to the prover LLM."""
+    issues: list[str] = []
+    if verification.get("forbidden_tokens"):
+        issues.append(
+            "Forbidden proof-bypass token(s) rejected: "
+            + ", ".join(verification["forbidden_tokens"])
+        )
+    if verification.get("compiler_output"):
+        issues.append(f"Lean 4 compiler output:\n{verification['compiler_output']}")
+    elif verification.get("reason"):
+        issues.append(f"Verification failure: {verification['reason']}")
+    error_block = "\n\n".join(issues) or "Unknown Lean 4 verification error."
+
+    return (
+        f"You are repairing a Lean 4 proof in proofgate (repair attempt {attempt}/{max_retries}).\n"
+        "The previous Lean 4 code failed verification:\n\n"
+        "```lean4\n"
+        f"{source.strip()}\n"
+        "```\n\n"
+        f"{error_block}\n\n"
+        "Fix the proof so it compiles cleanly under Lean 4 (no Mathlib imports required unless already present) "
+        "with ZERO `sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, `implemented_by`, or `@[extern]`.\n"
+        "Respond with a single corrected ```lean4 ... ``` code block."
+    )
+
+
+def repair_lean_proof(
+    source: str,
+    generate_fn: Callable[[str], dict[str, Any]],
+    *,
+    label: str = "inline.lean",
+    lean_bin: str | None = None,
+    require_lean: bool = False,
+    timeout_seconds: int = 60,
+    max_retries: int = 3,
+) -> dict[str, Any]:
+    """Closed-loop Lean 4 proof repair: feed verifier/compiler errors back to the LLM.
+
+    Runs the initial verification, then for up to `max_retries` rounds sends the
+    exact forbidden-token / `lean` compiler diagnostics to `generate_fn(prompt)`
+    and re-verifies the repaired candidate until it passes or retries are exhausted.
+    """
+    current_source = source
+    attempts: list[dict[str, Any]] = []
+    retries_limit = max(0, int(max_retries))
+    last_res: dict[str, Any] | None = None
+
+    for attempt_idx in range(retries_limit + 1):
+        res = verify_lean_source(
+            current_source,
+            label=f"{label}#attempt-{attempt_idx}" if attempt_idx > 0 else label,
+            lean_bin=lean_bin,
+            require_lean=require_lean,
+            timeout_seconds=timeout_seconds,
+        )
+        last_res = res
+        attempts.append(
+            {
+                "attempt": attempt_idx,
+                "status": res["status"],
+                "kernel_checked": res.get("kernel_checked", False),
+                "forbidden_tokens": res.get("forbidden_tokens", []),
+                "elapsed_seconds": res.get("elapsed_seconds"),
+                "reason": res.get("reason"),
+                "compiler_output": res.get("compiler_output", ""),
+            }
+        )
+
+        if res["status"] in ("passed", "skipped"):
+            return {
+                "status": res["status"],
+                "source": label,
+                "repaired": attempt_idx > 0,
+                "attempts_count": attempt_idx + 1,
+                "max_retries": retries_limit,
+                "final_source": current_source,
+                "final_result": res,
+                "attempts": attempts,
+            }
+
+        if attempt_idx >= retries_limit:
+            break
+
+        repair_prompt = build_repair_prompt(
+            current_source,
+            res,
+            attempt=attempt_idx + 1,
+            max_retries=retries_limit,
+        )
+        llm_res = generate_fn(repair_prompt)
+        if llm_res.get("status") != "passed":
+            attempts[-1]["repair_error"] = llm_res.get("reason", "LLM repair call failed")
+            break
+
+        candidate = extract_repair_candidate(str(llm_res.get("output", "")))
+        if not candidate:
+            attempts[-1]["repair_error"] = "LLM repair response contained no Lean 4 code"
+            break
+        current_source = candidate
+
+    final_res = last_res or verify_lean_source(
+        current_source,
+        label=label,
+        lean_bin=lean_bin,
+        require_lean=require_lean,
+        timeout_seconds=timeout_seconds,
+    )
+    return {
+        "status": final_res["status"],
+        "source": label,
+        "repaired": False,
+        "attempts_count": len(attempts),
+        "max_retries": retries_limit,
+        "final_source": current_source,
+        "final_result": final_res,
+        "attempts": attempts,
     }
 
 
@@ -331,23 +468,153 @@ def main() -> int:
         default=None,
         help="Optional JSON report output path.",
     )
+    parser.add_argument(
+        "--repair-retries",
+        type=int,
+        default=0,
+        help="Closed-loop proof repair retries (1-3 recommended) feeding errors back to the LLM.",
+    )
+    parser.add_argument(
+        "--provider",
+        type=str,
+        default=None,
+        help="Provider for --repair-retries (mlx, ollama, or openai_compat).",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Model ID for --repair-retries.",
+    )
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="Base URL for ollama/openai_compat during --repair-retries.",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        type=str,
+        default=None,
+        help="Env var holding the API key for openai_compat during --repair-retries.",
+    )
+    parser.add_argument(
+        "--sandbox-dir",
+        type=Path,
+        default=Path(".sandbox-prover-v2"),
+        help="Isolated sandbox directory for MLX cache during --repair-retries.",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=512,
+        help="Max tokens generated per repair attempt.",
+    )
     args = parser.parse_args()
 
+    def _build_repair_generator():
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        from check_llm_fit import resolve_target, run_provider_inference
+
+        resolved = resolve_target(
+            None,
+            provider=args.provider,
+            model=args.model,
+            base_url=args.base_url,
+            api_key_env=args.api_key_env,
+        )
+        loaded_mlx = None
+        if resolved["provider"] == "mlx":
+            hf_cache = args.sandbox_dir.resolve() / ".hf_cache"
+            hf_cache.mkdir(parents=True, exist_ok=True)
+            os.environ["HF_HOME"] = str(hf_cache)
+            os.environ["HF_HUB_CACHE"] = str(hf_cache / "hub")
+            os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+            from mlx_lm import load
+
+            loaded_mlx = load(resolved["model"])
+
+        def _gen(prompt: str) -> dict[str, Any]:
+            return run_provider_inference(
+                provider=resolved["provider"],
+                model_id=resolved["model"],
+                prompt=prompt,
+                max_tokens=args.max_tokens,
+                sandbox_dir=args.sandbox_dir,
+                base_url=resolved["base_url"],
+                api_key_env=resolved["api_key_env"],
+                loaded_mlx=loaded_mlx,
+            )
+
+        return _gen
+
     if args.file:
-        result = verify_lean_file(
-            args.file,
-            lean_bin=args.lean_bin,
-            require_lean=args.require_lean,
-            timeout_seconds=args.timeout,
-        )
+        if args.repair_retries > 0 and args.file.exists():
+            gen_fn = _build_repair_generator()
+            result = repair_lean_proof(
+                args.file.read_text(encoding="utf-8"),
+                gen_fn,
+                label=str(args.file),
+                lean_bin=args.lean_bin,
+                require_lean=args.require_lean,
+                timeout_seconds=args.timeout,
+                max_retries=args.repair_retries,
+            )
+        else:
+            result = verify_lean_file(
+                args.file,
+                lean_bin=args.lean_bin,
+                require_lean=args.require_lean,
+                timeout_seconds=args.timeout,
+            )
     else:
-        result = verify_markdown_lean_blocks(
-            args.from_text.read_text(encoding="utf-8"),
-            label=str(args.from_text),
-            lean_bin=args.lean_bin,
-            require_lean=args.require_lean,
-            timeout_seconds=args.timeout,
-        )
+        text = args.from_text.read_text(encoding="utf-8")
+        if args.repair_retries > 0:
+            blocks = extract_lean_blocks(text)
+            if not blocks:
+                result = {
+                    "status": "skipped",
+                    "source": str(args.from_text),
+                    "blocks_found": 0,
+                    "results": [],
+                    "reason": "No fenced ```lean4 / ```lean blocks found in text",
+                }
+            else:
+                gen_fn = _build_repair_generator()
+                repairs = [
+                    repair_lean_proof(
+                        block,
+                        gen_fn,
+                        label=f"{args.from_text}#block-{idx}",
+                        lean_bin=args.lean_bin,
+                        require_lean=args.require_lean,
+                        timeout_seconds=args.timeout,
+                        max_retries=args.repair_retries,
+                    )
+                    for idx, block in enumerate(blocks, start=1)
+                ]
+                if any(r["status"] == "failed" for r in repairs):
+                    status = "failed"
+                elif any(r["status"] == "passed" for r in repairs):
+                    status = "passed"
+                else:
+                    status = "skipped"
+                result = {
+                    "status": status,
+                    "source": str(args.from_text),
+                    "blocks_found": len(blocks),
+                    "results": repairs,
+                }
+        else:
+            result = verify_markdown_lean_blocks(
+                text,
+                label=str(args.from_text),
+                lean_bin=args.lean_bin,
+                require_lean=args.require_lean,
+                timeout_seconds=args.timeout,
+            )
 
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

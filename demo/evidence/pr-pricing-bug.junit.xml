@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="proofgate-pr" tests="5" failures="5" skipped="0" errors="0">
+    <testcase classname="demo/pr_examples/pricing_bug.py::calculate_checkout_total" name="case_name">
+      <failure type="PG010" message="invariant violated: `result &gt;= 0` failed for result=-50.0">{"args": [], "kwargs": {"subtotal": 100, "discount_pct": 150}, "invariant": "result &gt;= 0", "result": "-50.0"}</failure>
+    </testcase>
+    <testcase classname="demo/pr_examples/pricing_bug.py::calculate_checkout_total" name="case_name">
+      <failure type="PG010" message="invariant violated: `result &gt;= 0` failed for result=-900.0">{"args": [], "kwargs": {"subtotal": 100, "discount_pct": 0, "coupon_amount": 1000}, "invariant": "result &gt;= 0", "result": "-900.0"}</failure>
+    </testcase>
+    <testcase classname="demo/pr_examples/pricing_bug.py::calculate_checkout_total" name="case_name">
+      <failure type="PG010" message="invariant violated: `result &gt;= 0` failed for result=-9900.0">{"args": [], "kwargs": {"subtotal": 100, "discount_pct": 0, "coupon_amount": 10000}, "invariant": "result &gt;= 0", "result": "-9900.0"}</failure>
+    </testcase>
+    <testcase classname="demo/pr_examples/pricing_bug.py::calculate_checkout_total" name="case_name">
+      <failure type="PG010" message="invariant violated: `result &gt;= 0` failed for result=-99900.0">{"args": [], "kwargs": {"subtotal": 100, "discount_pct": 0, "coupon_amount": 100000}, "invariant": "result &gt;= 0", "result": "-99900.0"}</failure>
+    </testcase>
+    <testcase classname="demo/pr_examples/pricing_bug.py::calculate_checkout_total" name="case_name">
+      <failure type="PG010" message="invariant violated: `result &gt;= 0` failed for result=-999900.0">{"args": [], "kwargs": {"subtotal": 100, "discount_pct": 0, "coupon_amount": 1000000}, "invariant": "result &gt;= 0", "result": "-999900.0"}</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

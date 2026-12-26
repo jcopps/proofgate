@@ -40,6 +40,8 @@ from check_llm_fit import (  # noqa: E402
     run_provider_inference,
 )
 from verify_lean import (  # noqa: E402
+    extract_lean_blocks,
+    repair_lean_proof,
     verify_lean_file,
     verify_markdown_lean_blocks,
 )
@@ -225,8 +227,11 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
                 ]
             )
             for blk in lm.get("results", []):
-                detail = blk.get("reason") or "passed"
-                lines.append(f"- `{blk['source']}`: `{blk['status'].upper()}` — {detail}")
+                detail = blk.get("reason") or (blk.get("final_result") or {}).get("reason") or "passed"
+                repair_note = ""
+                if blk.get("attempts_count"):
+                    repair_note = f" (attempts={blk['attempts_count']}, repaired={blk.get('repaired', False)})"
+                lines.append(f"- `{blk['source']}`: `{blk['status'].upper()}`{repair_note} — {detail}")
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -292,6 +297,12 @@ def main() -> int:
         "--require-lean",
         action="store_true",
         help="Fail Stage 3 if `lean` binary is not installed.",
+    )
+    parser.add_argument(
+        "--repair-retries",
+        type=int,
+        default=0,
+        help="Closed-loop Lean 4 proof repair retries (1-3 recommended) for LLM-generated blocks.",
     )
     parser.add_argument(
         "--evidence-dir",
@@ -361,12 +372,59 @@ def main() -> int:
                     require_lean=args.require_lean,
                 )
             if model_analysis and model_analysis.get("status") == "passed":
-                lean_model_blocks = verify_markdown_lean_blocks(
-                    model_analysis.get("output", ""),
-                    label=f"{target.name}:llm",
-                    lean_bin=lean_bin,
-                    require_lean=args.require_lean,
-                )
+                if args.repair_retries > 0:
+                    blocks = extract_lean_blocks(model_analysis.get("output", ""))
+                    if blocks:
+                        def _repair_gen(repair_prompt: str) -> dict[str, Any]:
+                            return run_provider_inference(
+                                provider=resolved["provider"],
+                                model_id=resolved["model"],
+                                prompt=repair_prompt,
+                                max_tokens=args.max_tokens,
+                                sandbox_dir=args.sandbox_dir,
+                                base_url=resolved["base_url"],
+                                api_key_env=resolved["api_key_env"],
+                                loaded_mlx=loaded_mlx,
+                            )
+
+                        repaired = [
+                            repair_lean_proof(
+                                blk,
+                                _repair_gen,
+                                label=f"{target.name}:llm#block-{idx}",
+                                lean_bin=lean_bin,
+                                require_lean=args.require_lean,
+                                max_retries=args.repair_retries,
+                            )
+                            for idx, blk in enumerate(blocks, start=1)
+                        ]
+                        if any(r["status"] == "failed" for r in repaired):
+                            b_status = "failed"
+                        elif any(r["status"] == "passed" for r in repaired):
+                            b_status = "passed"
+                        else:
+                            b_status = "skipped"
+                        lean_model_blocks = {
+                            "status": b_status,
+                            "source": f"{target.name}:llm",
+                            "blocks_found": len(blocks),
+                            "results": repaired,
+                        }
+                    else:
+                        lean_model_blocks = {
+                            "status": "skipped",
+                            "source": f"{target.name}:llm",
+                            "blocks_found": 0,
+                            "results": [],
+                            "reason": "No fenced ```lean4 / ```lean blocks found in text",
+                        }
+                else:
+                    lean_model_blocks = verify_markdown_lean_blocks(
+                        model_analysis.get("output", ""),
+                        label=f"{target.name}:llm",
+                        lean_bin=lean_bin,
+                        require_lean=args.require_lean,
+                    )
 
         gate_status = compute_gate_status(contract, lean_spec)
         results.append(
