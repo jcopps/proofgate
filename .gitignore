@@ -1,0 +1,15 @@
+# Local isolated trial sandbox (venv, uv cache, HF model cache)
+.sandbox-prover-v2/
+.venv/
+.hf_cache/
+.uv_cache/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# CI reports / outputs
+reports/
+*.log
+.DS_Store

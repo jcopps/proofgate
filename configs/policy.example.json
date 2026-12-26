@@ -1,0 +1,19 @@
+{
+  "model": "mlx-community/DeepSeek-Prover-V2-7B-4bit",
+  "llmfit_model_query": "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B",
+  "ram_cap_gb": 12,
+  "max_context": 8192,
+  "min_fit_level": "good",
+  "max_memory_utilization_pct": 85.0,
+  "min_estimated_tps": 10.0,
+  "allowed_licenses": [
+    "mit",
+    "apache-2.0"
+  ],
+  "smoke_test": {
+    "enabled": false,
+    "prompt": "Prove in Lean 4: theorem add_comm_ex (a b : Nat) : a + b = b + a := by",
+    "max_tokens": 128,
+    "min_measured_tps": 10.0
+  }
+}

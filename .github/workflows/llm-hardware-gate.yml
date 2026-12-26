@@ -1,0 +1,84 @@
+name: LLM Hardware Fit & MLX Smoke Gate
+
+on:
+  pull_request:
+    paths:
+      - "configs/**"
+      - "scripts/**"
+      - ".github/workflows/llm-hardware-gate.yml"
+  workflow_dispatch:
+    inputs:
+      run_smoke_test:
+        description: "Download model into isolated sandbox and run MLX smoke test"
+        type: boolean
+        default: false
+      model_id:
+        description: "Override Hugging Face MLX model repo"
+        type: string
+        default: "mlx-community/DeepSeek-Prover-V2-7B-4bit"
+
+permissions:
+  contents: read
+
+jobs:
+  llm-hardware-gate:
+    # Use an Apple Silicon self-hosted runner for real Metal/MLX smoke tests.
+    # For policy-only llmfit checks, ubuntu-latest with --profile works as well.
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 20
+
+    env:
+      SANDBOX_DIR: ${{ runner.temp }}/llm-gate-sandbox
+      LLMFIT_VERSION: v1.1.26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install llmfit (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          ASSET="llmfit-${LLMFIT_VERSION}-aarch64-apple-darwin.tar.gz"
+          URL="https://github.com/AlexsJones/llmfit/releases/download/${LLMFIT_VERSION}"
+          mkdir -p "${SANDBOX_DIR}/bin"
+          curl -fsSL -o "${SANDBOX_DIR}/${ASSET}" "${URL}/${ASSET}"
+          curl -fsSL -o "${SANDBOX_DIR}/${ASSET}.sha256" "${URL}/${ASSET}.sha256"
+          (cd "${SANDBOX_DIR}" && shasum -a 256 -c "${ASSET}.sha256")
+          tar -xzf "${SANDBOX_DIR}/${ASSET}" -C "${SANDBOX_DIR}"
+          install -m 755 "${SANDBOX_DIR}/llmfit-${LLMFIT_VERSION}-aarch64-apple-darwin/llmfit" "${SANDBOX_DIR}/bin/llmfit"
+          echo "${SANDBOX_DIR}/bin" >> "${GITHUB_PATH}"
+
+      - name: Run llmfit policy gate
+        run: |
+          python3 scripts/check_llm_fit.py \
+            --policy configs/policy.example.json \
+            --report reports/llmfit-report.json
+
+      - name: Run ephemeral MLX smoke test (isolated venv + HF cache)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_smoke_test }}
+        run: |
+          set -euo pipefail
+          export UV_CACHE_DIR="${SANDBOX_DIR}/.uv_cache"
+          export HF_HOME="${SANDBOX_DIR}/.hf_cache"
+          export HF_HUB_DISABLE_XET=1
+          uv venv "${SANDBOX_DIR}/.venv"
+          uv pip install --python "${SANDBOX_DIR}/.venv/bin/python" mlx-lm
+          "${SANDBOX_DIR}/.venv/bin/python" scripts/check_llm_fit.py \
+            --policy configs/policy.example.json \
+            --skip-llmfit \
+            --smoke-test \
+            --model "${{ inputs.model_id }}" \
+            --sandbox-dir "${SANDBOX_DIR}" \
+            --report reports/mlx-smoke-report.json
+
+      - name: Upload CI gate report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-gate-reports
+          path: reports/*.json
+          if-no-files-found: warn
+
+      - name: Remove isolated sandbox (venv, caches, model weights)
+        if: always()
+        run: rm -rf "${SANDBOX_DIR}"
