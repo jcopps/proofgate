@@ -36,6 +36,19 @@ python3 demo/run_demo.py --all --contract-only
 .sandbox-prover-v2/.venv/bin/python demo/run_demo.py --target demo/bad_email_validator.py
 ```
 
+### Full mode with another provider (`ollama` or `openai_compat`)
+
+```bash
+# Local Ollama
+python3 demo/run_demo.py --all --provider ollama --model qwen2.5-coder:7b
+
+# Any OpenAI-compatible gateway (vLLM, LM Studio, llama-server, OpenAI, etc.)
+OPENAI_API_KEY=... python3 demo/run_demo.py --all \
+  --provider openai_compat \
+  --model gpt-4o-mini \
+  --base-url https://api.openai.com/v1
+```
+
 When you are finished testing locally, run `bash cleanup.sh` from the repo root to delete the entire `.sandbox-prover-v2/` directory (venv, `uv` cache, and Hugging Face model weights).
 
 ## Important CI/CD Design Note

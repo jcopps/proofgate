@@ -1,5 +1,6 @@
 {
   "$schema": "./policy.schema.json",
+  "provider": "mlx",
   "model": "mlx-community/DeepSeek-Prover-V2-7B-4bit",
   "llmfit_model_query": "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B",
   "notes": "llmfit currently indexes DeepSeek-Prover-V2-671B only (not the 7B variant), so llmfit_model_query uses DeepSeek-R1-0528-Qwen3-8B as a conservative 8B hardware-fit proxy while the MLX smoke test runs the actual DeepSeek-Prover-V2-7B-4bit model.",

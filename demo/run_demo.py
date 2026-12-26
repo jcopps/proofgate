@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Run the proofgate email-validation demo (PASS vs FAIL) using the real local MLX model.
+"""Run the proofgate email-validation demo (PASS vs FAIL) with any configured provider.
 
 Stages per candidate file:
   1. Deterministic contract checks against required email invariants.
-  2. Local MLX inference with `mlx-community/DeepSeek-Prover-V2-7B-4bit`
-     asking it to prove/check the email validation spec in Lean 4 / inspect invariants.
+  2. Optional model analysis via `scripts/check_llm_fit.py`'s swappable provider
+     layer (`mlx` default, `ollama`, or `openai_compat`).
   3. Writes reproducible evidence to `demo/evidence/` (JSON + Markdown report).
 
 Exit code:
@@ -23,6 +23,16 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR / "scripts"))
+
+from check_llm_fit import (  # noqa: E402
+    SUPPORTED_PROVIDERS,
+    resolve_target,
+    run_provider_inference,
+)
 
 TEST_CASES: list[tuple[str, bool]] = [
     ("alice@example.com", True),
@@ -95,50 +105,12 @@ def build_model_prompt(target: Path, code: str, contract: dict[str, Any]) -> str
     )
 
 
-def run_model_check(
-    model,
-    tokenizer,
-    target: Path,
-    code: str,
-    contract: dict[str, Any],
-    max_tokens: int,
-) -> dict[str, Any]:
-    from mlx_lm import generate
-
-    prompt = build_model_prompt(target, code, contract)
-    messages = [{"role": "user", "content": prompt}]
-    if getattr(tokenizer, "chat_template", None):
-        formatted = tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True
-        )
-    else:
-        formatted = prompt
-
-    t0 = time.perf_counter()
-    output = generate(
-        model,
-        tokenizer,
-        prompt=formatted,
-        max_tokens=max_tokens,
-        verbose=False,
-    )
-    gen_seconds = time.perf_counter() - t0
-    out_tokens = len(tokenizer.encode(output))
-    tps = out_tokens / gen_seconds if gen_seconds > 0 else 0.0
-    return {
-        "prompt": prompt,
-        "output": output.strip(),
-        "output_tokens": out_tokens,
-        "gen_seconds": round(gen_seconds, 2),
-        "measured_tps": round(tps, 2),
-    }
-
-
 def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
     lines = [
         "# proofgate Demo Evidence: Email Validation Gate",
         "",
         f"- **Timestamp (UTC):** `{evidence['timestamp_utc']}`",
+        f"- **Provider:** `{evidence['provider']}`",
         f"- **Model:** `{evidence['model']}`",
         f"- **Model load time:** `{evidence['load_seconds']} s`",
         f"- **Overall demo check:** `{evidence['overall_status']}`",
@@ -149,8 +121,8 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
     for item in evidence["targets"]:
         c = item["contract"]
         m = item["model_analysis"]
-        tok_cell = str(m["output_tokens"]) if m else "skipped"
-        tps_cell = f"{m['measured_tps']} tok/s" if m else "skipped"
+        tok_cell = str(m["output_tokens"]) if m and "output_tokens" in m else "skipped"
+        tps_cell = f"{m['measured_tps']} tok/s" if m and "measured_tps" in m else "skipped"
         lines.append(
             f"| `{item['file']}` | {c['passed_count']}/{c['total']} | **{item['gate_status']}** | {tok_cell} | {tps_cell} |"
         )
@@ -173,7 +145,7 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
                 lines.append(
                     f"- `{r['input']!r}` → expected `{r['expected']}`, got `{r['actual']}`"
                 )
-        if m:
+        if m and m.get("status") == "passed":
             lines.extend(
                 [
                     "",
@@ -184,6 +156,8 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
                     "````",
                 ]
             )
+        elif m and m.get("reason"):
+            lines.extend(["", f"### Model Error", f"- {m['reason']}"])
     out_path.write_text("\n".join(lines) + "\n")
 
 
@@ -193,16 +167,35 @@ def main() -> int:
     group.add_argument("--all", action="store_true", help="Run both good and bad examples.")
     group.add_argument("--target", type=Path, help="Run gate against a single validator file.")
     parser.add_argument(
+        "--provider",
+        type=str,
+        choices=SUPPORTED_PROVIDERS,
+        default=None,
+        help="Inference provider (default: PROOFGATE_PROVIDER or 'mlx').",
+    )
+    parser.add_argument(
         "--model",
         type=str,
-        default="mlx-community/DeepSeek-Prover-V2-7B-4bit",
-        help="Hugging Face MLX model ID.",
+        default=None,
+        help="Model ID (default: PROOFGATE_MODEL or 'mlx-community/DeepSeek-Prover-V2-7B-4bit').",
+    )
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="Base URL for ollama or openai_compat providers.",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        type=str,
+        default=None,
+        help="Env var holding the API key for openai_compat.",
     )
     parser.add_argument(
         "--sandbox-dir",
         type=Path,
         default=Path(".sandbox-prover-v2"),
-        help="Isolated sandbox directory containing .hf_cache.",
+        help="Isolated sandbox directory containing .hf_cache (mlx only).",
     )
     parser.add_argument(
         "--max-tokens",
@@ -213,7 +206,7 @@ def main() -> int:
     parser.add_argument(
         "--contract-only",
         action="store_true",
-        help="Run only deterministic contract checks (skip MLX model download/inference).",
+        help="Run only deterministic contract checks (skip model inference).",
     )
     parser.add_argument(
         "--evidence-dir",
@@ -223,26 +216,32 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    resolved = resolve_target(
+        None,
+        provider=args.provider,
+        model=args.model,
+        base_url=args.base_url,
+        api_key_env=args.api_key_env,
+    )
+
     targets = (
         [Path("demo/good_email_validator.py"), Path("demo/bad_email_validator.py")]
         if args.all
         else [args.target]
     )
 
-    model = None
-    tokenizer = None
+    loaded_mlx = None
     load_seconds = 0.0
-    if not args.contract_only:
+    if not args.contract_only and resolved["provider"] == "mlx":
         hf_cache = args.sandbox_dir.resolve() / ".hf_cache"
         hf_cache.mkdir(parents=True, exist_ok=True)
         os.environ["HF_HOME"] = str(hf_cache)
         os.environ["HF_HUB_CACHE"] = str(hf_cache / "hub")
         os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-
         from mlx_lm import load
 
         t_load = time.perf_counter()
-        model, tokenizer = load(args.model)
+        loaded_mlx = load(resolved["model"])
         load_seconds = round(time.perf_counter() - t_load, 2)
 
     results = []
@@ -251,9 +250,18 @@ def main() -> int:
         contract = run_contract_checks(target)
         model_analysis = None
         if not args.contract_only:
-            model_analysis = run_model_check(
-                model, tokenizer, target, code, contract, args.max_tokens
+            prompt = build_model_prompt(target, code, contract)
+            model_analysis = run_provider_inference(
+                provider=resolved["provider"],
+                model_id=resolved["model"],
+                prompt=prompt,
+                max_tokens=args.max_tokens,
+                sandbox_dir=args.sandbox_dir,
+                base_url=resolved["base_url"],
+                api_key_env=resolved["api_key_env"],
+                loaded_mlx=loaded_mlx,
             )
+            model_analysis["prompt"] = prompt
         results.append(
             {
                 "file": str(target),
@@ -276,7 +284,8 @@ def main() -> int:
 
     evidence = {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "model": args.model,
+        "provider": resolved["provider"],
+        "model": resolved["model"],
         "load_seconds": load_seconds,
         "overall_status": overall_status,
         "targets": results,
@@ -289,13 +298,13 @@ def main() -> int:
     write_markdown_summary(evidence, md_path)
 
     if args.contract_only:
-        print("Contract-only mode (MLX inference skipped)")
+        print("Contract-only mode (model inference skipped)")
     else:
-        print(f"Loaded {args.model} in {load_seconds}s")
+        print(f"Provider: {resolved['provider']} | Model: {resolved['model']} (load {load_seconds}s)")
     for r in results:
         c = r["contract"]
         m = r["model_analysis"]
-        speed = f", {m['measured_tps']} tok/s" if m else ""
+        speed = f", {m['measured_tps']} tok/s" if m and "measured_tps" in m else ""
         print(f"  [{r['gate_status']}] {r['file']} ({c['passed_count']}/{c['total']} tests{speed})")
     print(f"Evidence written to:\n  - {json_path}\n  - {md_path}")
     return exit_code

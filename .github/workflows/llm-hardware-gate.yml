@@ -1,4 +1,4 @@
-name: LLM Hardware Fit & MLX Smoke Gate
+name: LLM Hardware Fit & Smoke Gate
 
 # Enterprise tip: in production forks, pin third-party actions to full commit SHAs
 # instead of mutable tags like @v4. Dependabot (.github/dependabot.yml) keeps them current.
@@ -15,13 +15,21 @@ on:
         type: string
         default: "configs/policy.example.json"
       run_smoke_test:
-        description: "Download model into isolated sandbox and run MLX smoke test"
+        description: "Run inference smoke test against the selected provider"
         type: boolean
         default: false
+      provider:
+        description: "Inference provider: mlx, ollama, or openai_compat"
+        type: string
+        default: "mlx"
       model_id:
-        description: "Override Hugging Face MLX model repo"
+        description: "Target model ID (HF MLX repo, Ollama tag, or API model name)"
         type: string
         default: "mlx-community/DeepSeek-Prover-V2-7B-4bit"
+      base_url:
+        description: "Optional endpoint URL for ollama or openai_compat"
+        type: string
+        default: ""
   workflow_call:
     inputs:
       policy_path:
@@ -29,13 +37,25 @@ on:
         type: string
         default: "configs/policy.example.json"
       run_smoke_test:
-        description: "Download model into isolated sandbox and run MLX smoke test"
+        description: "Run inference smoke test against the selected provider"
         type: boolean
         default: false
+      provider:
+        description: "Inference provider: mlx, ollama, or openai_compat"
+        type: string
+        default: "mlx"
       model_id:
-        description: "Override Hugging Face MLX model repo"
+        description: "Target model ID (HF MLX repo, Ollama tag, or API model name)"
         type: string
         default: "mlx-community/DeepSeek-Prover-V2-7B-4bit"
+      base_url:
+        description: "Optional endpoint URL for ollama or openai_compat"
+        type: string
+        default: ""
+    secrets:
+      OPENAI_API_KEY:
+        description: "Optional API key when provider=openai_compat"
+        required: false
 
 concurrency:
   group: llm-gate-${{ github.workflow }}-${{ github.ref }}
@@ -47,7 +67,7 @@ permissions:
 jobs:
   llm-hardware-gate:
     # Apple Silicon self-hosted runner for real Metal/MLX smoke tests.
-    # For policy-only checks without Metal, run scripts/check_llm_fit.py on ubuntu-latest with --profile.
+    # For ollama/openai_compat or policy-only checks, ubuntu-latest works as well.
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 20
 
@@ -76,10 +96,12 @@ jobs:
         run: |
           python3 scripts/check_llm_fit.py \
             --policy "${{ inputs.policy_path || 'configs/policy.example.json' }}" \
+            --provider "${{ inputs.provider || 'mlx' }}" \
+            --model "${{ inputs.model_id || 'mlx-community/DeepSeek-Prover-V2-7B-4bit' }}" \
             --report reports/llmfit-report.json
 
       - name: Run ephemeral MLX smoke test (isolated venv + HF cache)
-        if: ${{ inputs.run_smoke_test }}
+        if: ${{ inputs.run_smoke_test && (inputs.provider == '' || inputs.provider == 'mlx') }}
         run: |
           set -euo pipefail
           SANDBOX_DIR="${RUNNER_TEMP}/llm-gate-sandbox"
@@ -92,9 +114,24 @@ jobs:
             --policy "${{ inputs.policy_path || 'configs/policy.example.json' }}" \
             --skip-llmfit \
             --smoke-test \
+            --provider "mlx" \
             --model "${{ inputs.model_id || 'mlx-community/DeepSeek-Prover-V2-7B-4bit' }}" \
             --sandbox-dir "${SANDBOX_DIR}" \
-            --report reports/mlx-smoke-report.json
+            --report reports/smoke-report.json
+
+      - name: Run HTTP provider smoke test (ollama / openai_compat)
+        if: ${{ inputs.run_smoke_test && inputs.provider != '' && inputs.provider != 'mlx' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PROOFGATE_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          python3 scripts/check_llm_fit.py \
+            --policy "${{ inputs.policy_path || 'configs/policy.example.json' }}" \
+            --skip-llmfit \
+            --smoke-test \
+            --provider "${{ inputs.provider }}" \
+            --model "${{ inputs.model_id || 'mlx-community/DeepSeek-Prover-V2-7B-4bit' }}" \
+            --report reports/smoke-report.json
 
       - name: Upload CI gate report artifacts
         if: always()

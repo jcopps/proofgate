@@ -5,9 +5,15 @@
   "type": "object",
   "required": ["model"],
   "properties": {
+    "provider": {
+      "type": "string",
+      "enum": ["mlx", "ollama", "openai_compat"],
+      "default": "mlx",
+      "description": "Inference provider for smoke tests and demo runs."
+    },
     "model": {
       "type": "string",
-      "description": "Target Hugging Face MLX model ID for smoke testing."
+      "description": "Target model ID (Hugging Face MLX repo, Ollama tag, or OpenAI-compatible model name)."
     },
     "llmfit_model_query": {
       "type": "string",
@@ -54,7 +60,16 @@
         "enabled": { "type": "boolean", "default": false },
         "prompt": { "type": "string" },
         "max_tokens": { "type": "integer", "minimum": 1, "default": 128 },
-        "min_measured_tps": { "type": "number", "minimum": 0, "default": 0.0 }
+        "min_measured_tps": { "type": "number", "minimum": 0, "default": 0.0 },
+        "base_url": {
+          "type": "string",
+          "description": "Endpoint URL for ollama or openai_compat providers."
+        },
+        "api_key_env": {
+          "type": "string",
+          "default": "OPENAI_API_KEY",
+          "description": "Environment variable holding the API key for openai_compat."
+        }
       },
       "additionalProperties": false
     }

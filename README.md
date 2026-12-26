@@ -1,8 +1,8 @@
 # proofgate
 
-**Enterprise CI/CD gate for local LLM hardware-fit checks (`llmfit`) and ephemeral MLX smoke tests.**
+**Enterprise CI/CD gate for local LLM hardware-fit checks (`llmfit`) and swappable provider smoke tests.**
 
-`proofgate` helps engineering teams avoid out-of-memory crashes, unapproved model licenses, and slow runtimes before shipping local/on-prem LLM workloads — with **zero-install policy checks** on every PR and **isolated, self-cleaning Apple Silicon smoke tests** on demand.
+`proofgate` helps engineering teams avoid out-of-memory crashes, unapproved model licenses, and slow runtimes before shipping LLM workloads — defaulting to local Apple Silicon (**`mlx`** + **`mlx-community/DeepSeek-Prover-V2-7B-4bit`**), with drop-in support for **`ollama`** and any **OpenAI-compatible** API (`vLLM`, LM Studio, `llama-server`, OpenAI, Groq, Together, enterprise gateways).
 
 ```mermaid
 flowchart LR
@@ -12,24 +12,90 @@ flowchart LR
     C --> E{"Pass?"}
     D --> E
     E -- No --> F["Block PR (exit 1) + Job Summary"]
-    E -- Yes --> G["Tier 2 (optional): Isolated MLX Smoke Test"]
-    G --> H["Measure real load time & tok/s in runner.temp"]
+    E -- Yes --> G["Tier 2 (optional): Provider Smoke Test"]
+    G --> H["mlx (default) / ollama / openai_compat"]
     H --> I["Upload JSON report + cleanup (if: always)"]
 ```
 
 ---
 
+## Sample Output
+
+### Real Demo Run — Email Validation Gate (Apple M3 Pro, 18 GB)
+
+Captured live from [`demo/evidence/EVIDENCE.md`](demo/evidence/EVIDENCE.md) using `mlx-community/DeepSeek-Prover-V2-7B-4bit` *(cached load time: **1.89 s**)*:
+
+| File | Contract Tests | Gate Status | Model Verdict | Speed |
+| --- | --- | --- | --- | --- |
+| [`demo/good_email_validator.py`](demo/good_email_validator.py) | `12/12` | **PASS** *(exit `0`)* | `PASS` | `25.97 tok/s` |
+| [`demo/bad_email_validator.py`](demo/bad_email_validator.py) | `3/12` | **FAIL** *(exit `1`)* | `FAIL` | `26.7 tok/s` |
+
+```text
+$ .sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all
+Provider: mlx | Model: mlx-community/DeepSeek-Prover-V2-7B-4bit (load 1.89s)
+  [PASS] demo/good_email_validator.py (12/12 tests, 25.97 tok/s)
+  [FAIL] demo/bad_email_validator.py (3/12 tests, 26.7 tok/s)
+Evidence written to:
+  - demo/evidence/email-validation-evidence.json
+  - demo/evidence/EVIDENCE.md
+```
+
+<details>
+<summary><strong>Expand real model output for the failing case (<code>bad_email_validator.py</code>)</strong></summary>
+
+Failing edge cases caught by the contract gate: `'@'`, `'alice@'`, `'@example.com'`, `'alice@localhost'`, `'alice@example..com'`, `'alice@.example.com'`, `'alice smith@example.com'`, `'a@b@c.com'`, `'alice@example.c'`.
+
+````text
+### 1. GATE VERDICT: FAIL
+
+### 2. One-sentence reason referencing the email invariant(s)
+The `is_valid_email` function incorrectly implements an email validator. It only checks for the presence of the `@` symbol, which is a necessary but not sufficient condition for a valid email address. The function fails to validate the domain, TLD, and other required components of a valid email address.
+
+### 3. A short Lean 4 theorem signature stating the exact email invariant that holds or fails.
+```lean4
+theorem bad_email_validator_fails (email : String) : 
+    is_valid_email email ↔ "@" ∈ email := by
+  sorry
+```
+````
+
+</details>
+
+<details>
+<summary><strong>Expand GitHub Actions <code>$GITHUB_STEP_SUMMARY</code> preview</strong></summary>
+
+```markdown
+## proofgate Result: **PASS**
+
+- **Provider:** `mlx`
+- **Target model:** `mlx-community/DeepSeek-Prover-V2-7B-4bit`
+- **Policy:** `configs/policy.example.json`
+
+### llmfit Policy Gate: `PASSED`
+
+| Check | Actual | Threshold | Result |
+| --- | --- | --- | --- |
+| `min_fit_level` | `good` | `good` | **PASS** |
+| `max_memory_utilization_pct` | `81.8` | `85.0` | **PASS** |
+| `min_estimated_tps` | `10.1` | `10.0` | **PASS** |
+| `allowed_licenses` | `mit` | `['mit', 'apache-2.0']` | **PASS** |
+```
+
+</details>
+
+---
+
 ## 5-Minute Quickstart
 
-### Option A — Try the Email Validation Demo Instantly *(no GPU, no download)*
+> **Quick note:** Only **Option C** (or switching to `ollama` / `openai_compat`) invokes a live LLM. **Options A & B** intentionally skip model downloads so they run in seconds on every PR and Linux CI runner.
 
-See how `proofgate` passes valid code (`exit 0`) and blocks buggy code (`exit 1`) in under a second:
+### Option A — Try the Email Validation Gate Instantly *(no GPU, no download)*
 
 ```bash
 git clone https://github.com/jcopps/proofgate.git
 cd proofgate
 
-# Runs both good (PASS 12/12) and bad (FAIL 3/12) examples
+# Runs both good (PASS 12/12) and bad (FAIL 3/12) contract tests
 python3 demo/run_demo.py --all --contract-only
 ```
 
@@ -43,9 +109,9 @@ python3 scripts/check_llm_fit.py \
   --report reports/llmfit-report.json
 ```
 
-`scripts/check_llm_fit.py` is **100% Python stdlib** — you can copy that single file into any repo and run it without installing extra packages.
+`scripts/check_llm_fit.py` is **100% Python stdlib** — copy that single file into any repo and run it with zero extra packages.
 
-### Option C — Full Ephemeral MLX Smoke Test *(Apple Silicon, fully removable)*
+### Option C — Full Ephemeral MLX Smoke Test *(default provider, fully removable)*
 
 Keeps the virtual environment, `uv` cache, **and** Hugging Face weights inside one removable directory (`.sandbox-prover-v2/`):
 
@@ -71,6 +137,34 @@ bash cleanup.sh
 
 ---
 
+## Switching Providers & Models
+
+Defaults in code are **`provider="mlx"`** and **`model="mlx-community/DeepSeek-Prover-V2-7B-4bit"`**.
+
+**Precedence (highest → lowest):**
+1. **CLI flags:** `--provider`, `--model`, `--base-url`, `--api-key-env`
+2. **Environment variables:** `PROOFGATE_PROVIDER`, `PROOFGATE_MODEL`, `PROOFGATE_BASE_URL`, `PROOFGATE_API_KEY_ENV`
+3. **Policy JSON:** `provider`, `model`, `smoke_test.base_url`, `smoke_test.api_key_env`
+4. **Code defaults:** `mlx` / `mlx-community/DeepSeek-Prover-V2-7B-4bit`
+
+| Provider | What It Connects To | Example Command |
+| --- | --- | --- |
+| **`mlx`** *(default)* | Local Apple Silicon (`mlx-lm`) | `python3 demo/run_demo.py --all` |
+| **`ollama`** | Local/remote Ollama (`OLLAMA_HOST`, default `http://127.0.0.1:11434`) | `python3 scripts/check_llm_fit.py --skip-llmfit --smoke-test --provider ollama --model qwen2.5-coder:7b` |
+| **`openai_compat`** | Any OpenAI-compatible API (OpenAI, vLLM, LM Studio, `llama-server`, Groq, Together, enterprise gateway) | `OPENAI_API_KEY=... python3 scripts/check_llm_fit.py --skip-llmfit --smoke-test --provider openai_compat --model gpt-4o-mini --base-url https://api.openai.com/v1` |
+
+*(For local `openai_compat` servers on `localhost` / `127.0.0.1` such as LM Studio or `llama-server`, no API key is required.)*
+
+You can also pass inputs via environment variables:
+
+```bash
+export PROOFGATE_PROVIDER=ollama
+export PROOFGATE_MODEL=deepseek-r1:8b
+python3 demo/run_demo.py --all
+```
+
+---
+
 ## Use `proofgate` in Your Own Repository
 
 Call the reusable workflow directly from any repository's `.github/workflows/`:
@@ -84,17 +178,30 @@ on:
   workflow_dispatch:
 
 jobs:
-  gate:
+  # Default: MLX on Apple Silicon runner
+  gate-mlx:
     uses: jcopps/proofgate/.github/workflows/llm-hardware-gate.yml@main
     with:
       policy_path: configs/policy.example.json
-      run_smoke_test: false # set true for nightly/release on Apple Silicon runner
+      run_smoke_test: false # set true for nightly/release smoke tests
+      provider: mlx
       model_id: mlx-community/DeepSeek-Prover-V2-7B-4bit
+
+  # Or override provider/model/endpoint (e.g. vLLM / OpenAI-compatible gateway)
+  gate-api:
+    uses: jcopps/proofgate/.github/workflows/llm-hardware-gate.yml@main
+    with:
+      run_smoke_test: true
+      provider: openai_compat
+      model_id: gpt-4o-mini
+      base_url: https://api.openai.com/v1
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-When running inside GitHub Actions, `check_llm_fit.py` automatically appends a Markdown PASS/FAIL summary table to **`$GITHUB_STEP_SUMMARY`** and uploads `reports/*.json` as artifacts.
+In GitHub Actions, `check_llm_fit.py` automatically appends the Markdown PASS/FAIL summary table to **`$GITHUB_STEP_SUMMARY`** and uploads `reports/*.json` as artifacts.
 
-> **Using Linux / non-Mac runners?** Run `scripts/check_llm_fit.py` on `ubuntu-latest` with a hardware profile passed to `llmfit` (e.g., `llmfit --profile ...`), or run `demo/run_demo.py --contract-only` in standard CI (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+> **Using Linux / non-Mac runners?** Run `scripts/check_llm_fit.py` on `ubuntu-latest` with an `llmfit` hardware profile or HTTP provider (`ollama` / `openai_compat`), or run `demo/run_demo.py --contract-only` in standard CI (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 ---
 
@@ -104,7 +211,8 @@ Validated against [`configs/policy.schema.json`](configs/policy.schema.json):
 
 | Key | Purpose | Example |
 | --- | --- | --- |
-| `model` | Target Hugging Face MLX model ID for smoke testing | `"mlx-community/DeepSeek-Prover-V2-7B-4bit"` |
+| `provider` | Inference provider (`mlx`, `ollama`, `openai_compat`) | `"mlx"` |
+| `model` | Target model ID (HF MLX repo, Ollama tag, or API model name) | `"mlx-community/DeepSeek-Prover-V2-7B-4bit"` |
 | `llmfit_model_query` | Model ID queried in `llmfit info` *(useful proxy when a specific quant repo is not indexed)* | `"deepseek-ai/DeepSeek-R1-0528-Qwen3-8B"` |
 | `ram_cap_gb` | Memory ceiling in GB (`12` matches macOS Metal limit on 18 GB Macs) | `12` |
 | `max_context` | Context token cap for memory estimation | `8192` |
@@ -112,22 +220,9 @@ Validated against [`configs/policy.schema.json`](configs/policy.schema.json):
 | `max_memory_utilization_pct` | Upper bound on memory usage percentage | `85.0` |
 | `min_estimated_tps` | Minimum baseline tok/s from `llmfit` | `10.0` |
 | `allowed_licenses` | Case-insensitive license allowlist | `["mit", "apache-2.0"]` |
-| `smoke_test` | `enabled`, `prompt`, `max_tokens`, `min_measured_tps` | `{ "min_measured_tps": 10.0 }` |
+| `smoke_test` | `enabled`, `prompt`, `max_tokens`, `min_measured_tps`, `base_url`, `api_key_env` | `{ "min_measured_tps": 10.0 }` |
 
-> **Why does `configs/policy.example.json` set `llmfit_model_query`?** At the time of writing, `llmfit` indexes `DeepSeek-Prover-V2-671B` only (not the 7B variant), so the example uses `deepseek-ai/DeepSeek-R1-0528-Qwen3-8B` as a conservative 8B hardware-fit proxy while the MLX smoke test runs the actual `DeepSeek-Prover-V2-7B-4bit` model.
-
----
-
-## Real Demo Evidence (Apple M3 Pro, 18 GB)
-
-Full unedited run captured in [`demo/evidence/EVIDENCE.md`](demo/evidence/EVIDENCE.md) and [`demo/evidence/email-validation-evidence.json`](demo/evidence/email-validation-evidence.json) *(cached load time: **1.89 s**)*:
-
-| File | Contract Tests | Gate Status | Model Verdict | Speed |
-| --- | --- | --- | --- | --- |
-| [`demo/good_email_validator.py`](demo/good_email_validator.py) | `12/12` | **PASS** *(exit `0`)* | `PASS` | `25.97 tok/s` |
-| [`demo/bad_email_validator.py`](demo/bad_email_validator.py) | `3/12` | **FAIL** *(exit `1`)* | `FAIL` | `26.7 tok/s` |
-
-See [`demo/README.md`](demo/README.md) for why deterministic tests drive the hard CI exit code while LLM output is treated as advisory diagnostics / Lean 4 spec sketches.
+> **Why does `configs/policy.example.json` set `llmfit_model_query`?** At the time of writing, `llmfit` indexes `DeepSeek-Prover-V2-671B` only (not the 7B variant), so the example uses `deepseek-ai/DeepSeek-R1-0528-Qwen3-8B` as a conservative 8B hardware-fit proxy while the smoke test runs the actual `DeepSeek-Prover-V2-7B-4bit` model.
 
 ---
 
@@ -148,7 +243,7 @@ See [`demo/README.md`](demo/README.md) for why deterministic tests drive the har
 │   ├── dependabot.yml
 │   └── workflows/
 │       ├── ci.yml                      # Fast hosted ubuntu-latest tests + contract-only demo
-│       └── llm-hardware-gate.yml       # Reusable workflow_call + Apple Silicon MLX smoke test
+│       └── llm-hardware-gate.yml       # Reusable workflow_call (mlx / ollama / openai_compat)
 ├── configs/
 │   ├── policy.example.json
 │   └── policy.schema.json
@@ -161,7 +256,7 @@ See [`demo/README.md`](demo/README.md) for why deterministic tests drive the har
 │       ├── EVIDENCE.md
 │       └── email-validation-evidence.json
 ├── scripts/
-│   └── check_llm_fit.py                # Stdlib-only CI policy gate + optional MLX smoke test
+│   └── check_llm_fit.py                # Stdlib-only policy gate + swappable provider runner
 ├── tests/
 │   ├── test_check_llm_fit.py
 │   └── test_demo_validators.py
