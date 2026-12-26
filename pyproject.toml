@@ -9,8 +9,8 @@ dependencies = []
 
 [project.optional-dependencies]
 mlx = ["mlx-lm>=0.20"]
-fuzz = ["hypothesis>=6.100", "pytest>=7.0"]
-dev = ["pytest>=7.0", "ruff>=0.8"]
+fuzz = ["hypothesis>=6.100", "pytest>=9.2.0"]
+dev = ["pytest>=9.2.0", "ruff>=0.8"]
 
 [project.urls]
 Repository = "https://github.com/jcopps/proofgate"
