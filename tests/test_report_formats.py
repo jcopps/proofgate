@@ -100,3 +100,29 @@ def test_write_standard_reports_creates_files(tmp_path):
     )
     assert json.loads(sarif_path.read_text())["version"] == "2.1.0"
     ET.fromstring(junit_path.read_text())
+
+
+def test_sarif_and_junit_emit_pg013_for_crosshair():
+    report = {
+        "functions": [],
+        "crosshair_checks": [
+            {
+                "file": "demo/pr_examples/pricing_bug.py",
+                "status": "fail",
+                "issues": [
+                    {
+                        "line": 6,
+                        "severity": "error",
+                        "message": "false when calling calculate_checkout_total(0.0, 0.0, 1.0, 0.0)",
+                    }
+                ],
+            }
+        ],
+    }
+    findings, cases = mod.extract_pr_report_records(report)
+    assert len(findings) == 1
+    assert findings[0]["rule_id"] == "PG013"
+    assert findings[0]["line"] == 6
+    assert len(cases) == 1
+    assert cases[0]["status"] == "fail"
+    assert cases[0]["rule_id"] == "PG013"

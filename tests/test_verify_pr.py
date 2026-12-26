@@ -145,3 +145,58 @@ def test_generate_pytest_file_compiles():
     code = mod.generate_pytest_file(report)
     compile(code, "test_proofgate_generated.py", "exec")
     assert "assert (result >= 0)" in code
+
+
+def test_run_crosshair_skips_when_missing(monkeypatch):
+    import subprocess as _sp  # noqa: F401
+    monkeypatch.setattr(mod.shutil, "which", lambda _: None)
+    res = mod.run_crosshair_check(ROOT / "demo" / "pr_examples" / "pricing_bug.py")
+    assert res["status"] == "skipped"
+    assert "crosshair-tool" in res["reason"]
+
+
+def test_run_crosshair_fails_when_required_and_missing(monkeypatch):
+    monkeypatch.setattr(mod.shutil, "which", lambda _: None)
+    res = mod.run_crosshair_check(
+        ROOT / "demo" / "pr_examples" / "pricing_bug.py",
+        require_crosshair=True,
+    )
+    assert res["status"] == "fail"
+
+
+def test_run_crosshair_parses_counterexample(monkeypatch):
+    import subprocess as _sp
+
+    monkeypatch.setattr(mod.shutil, "which", lambda _: "/usr/local/bin/crosshair")
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *a, **kw: _sp.CompletedProcess(
+            a[0],
+            1,
+            "demo/pr_examples/pricing_bug.py:6: error: false when calling calculate_checkout_total(0.0, 0.0, 1.0, 0.0)\n",
+            "",
+        ),
+    )
+    res = mod.run_crosshair_check(
+        ROOT / "demo" / "pr_examples" / "pricing_bug.py",
+        display_path="demo/pr_examples/pricing_bug.py",
+    )
+    assert res["status"] == "fail"
+    assert len(res["issues"]) == 1
+    assert res["issues"][0]["line"] == 6
+    assert "false when calling" in res["issues"][0]["message"]
+
+
+def test_run_crosshair_passes_clean(monkeypatch):
+    import subprocess as _sp
+
+    monkeypatch.setattr(mod.shutil, "which", lambda _: "/usr/local/bin/crosshair")
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *a, **kw: _sp.CompletedProcess(a[0], 0, "", ""),
+    )
+    res = mod.run_crosshair_check(ROOT / "demo" / "pr_examples" / "pricing_fixed.py")
+    assert res["status"] == "pass"
+    assert res["issues"] == []

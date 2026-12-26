@@ -5,61 +5,66 @@
 [![Release](https://img.shields.io/github/v/tag/jcopps/proofgate?label=release)](https://github.com/jcopps/proofgate/releases/tag/v0.1.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
-**Gate software releases with mathematical verification using open-source LLMs.**
+**Gate software releases with `Propose → Verify → Report`.**
 
-`proofgate` helps engineering teams gate pull requests and software releases using **deterministic invariant checks** and **open-source prover LLMs** (defaulting to `DeepSeek-Prover-V2-7B-4bit`) that diagnose failing edge cases and draft Lean 4 theorem specifications.
-
-- **Today (3-stage gate):**
-  1. **Stage 1 — Deterministic contract tests & property-based fuzzing:** Enforces concrete edge-case invariants directly against real code (`pytest` / `hypothesis` for Python, `node --test` for JS/TS, `go test` for Go).
-  2. **Stage 2 — Open-source prover LLM (`DeepSeek-Prover-V2-7B-4bit` by default):** Diagnoses violated invariants on any file or PR diff and drafts Lean 4 theorem specs + fuzz tests via swappable backends (**`mlx`**, **`ollama`**, or any **OpenAI-compatible** endpoint).
-  3. **Stage 3 — Lean 4 verification + closed-loop proof repair (`scripts/verify_lean.py`):** Rejects unverified/unsafe proof holes (`sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, `implemented_by`, `@[extern]`), runs the real **`lean` kernel compiler** whenever Lean 4 is installed, and optionally feeds compiler errors back into the prover LLM (`--repair-retries 1..3`) until the proof compiles cleanly.
-- **How it runs:** Pre-flight hardware/license gating uses [`llmfit`](https://github.com/AlexsJones/llmfit) so models fit your CI runners before weights are downloaded.
-
-```mermaid
-flowchart LR
-    A["Pull Request / Release"] --> B["Stage 1: Contract Tests (pytest)"]
-    A --> C["Pre-flight Policy (llmfit: RAM, license, est. tok/s)"]
-    B --> D["Stage 2: Open-Source Prover LLM"]
-    C --> D
-    D --> E["Stage 3: Lean 4 Verifier (verify_lean.py)"]
-    E --> F{"sorry / compiler error / failed test?"}
-    F -- Yes --> G["Block Release (exit 1) + Job Summary"]
-    F -- No --> H["Approve + Upload Evidence Artifact"]
+```text
+  PR diff ──► [1. Propose]  LLM drafts missing invariants / edge-case probes
+                 │
+                 ▼
+              [2. Verify]   Deterministic tool tries to break the REAL code
+                            • Python: CrossHair (Z3 SMT) / subprocess probes / pytest
+                            • Critical math (rare 1%): Lean 4 kernel (no `sorry`)
+                 │
+                 ▼
+              [3. Report]   Pass/fail PR check + SARIF v2.1.0 / JUnit XML / pytest
 ```
+
+The LLM **never** approves code on its own — it only proposes invariants and proofs. Real verification tools decide `PASS` or `FAIL`.
+
+- **Setup helper (not a proof stage):** [`llmfit`](https://github.com/AlexsJones/llmfit) picks a local open-source model that fits your laptop or CI runner before downloading weights.
+- **I/O plumbing (not proof stages):** `git diff` / AST (input), `SARIF v2.1.0` / `JUnit XML` / generated `pytest` (output).
+- **One command for small Python repos (zero LLM):** `python3 scripts/verify_pr.py --file my_module.py --crosshair-only --sarif reports/proofgate.sarif`
 
 ---
 
-## Stages of Proof (0 → 5)
+## How It Works: Propose → Verify → Report
 
-`proofgate` never trusts an LLM to approve code on its own. Every stage adds an independent layer of assurance:
-
-```mermaid
-flowchart LR
-    S0["Stage 0: Pre-Flight Policy\n(check_llm_fit.py)"] --> S1["Stage 1: Scope & Risk\n(AST / Diff Analysis)"]
-    S1 --> S2["Stage 2: Scenario & Spec Discovery\n(Open-Source Prover LLM)"]
-    S2 --> S3["Stage 3: Executable Proof\n(Contracts, Subprocess Probes & Fuzzing)"]
-    S3 --> S4["Stage 4: Formal Proof\n(Lean 4 Proof-Hole Scan + Kernel)"]
-    S4 --> S5["Stage 5: Standard Reports\n(SARIF, JUnit XML, JSON, MD, pytest)"]
-```
-
-| Stage | What It Proves / Checks | Script / Entry Point | Hard Gate (`exit 1`)? |
+| Step | What Happens | Tooling | Hard Gate (`exit 1`)? |
 | --- | --- | --- | --- |
-| **Stage 0 — Pre-Flight Hardware & License Policy** | Chosen model fits CI hardware (RAM %, context cap, est. tok/s) and matches `allowed_licenses` *before* downloading weights. | [`scripts/check_llm_fit.py`](scripts/check_llm_fit.py) (`llmfit`) | **Yes** (policy breach or disallowed license) |
-| **Stage 1 — Diff Scope & Risk Ranking** | Finds added/modified functions from a PR diff (`--git-diff` / `--diff` / `--file`), detects languages, and ranks by complexity/risk. | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_target.py`](scripts/verify_target.py) | N/A *(selects verification scope)* |
-| **Stage 2 — Scenario, Invariant & Spec Discovery** | Uses a swappable LLM (`mlx` default, `ollama`, `openai_compat`) to propose edge-case probes, invariants, fuzz tests, and Lean 4 specs. | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_target.py`](scripts/verify_target.py) | **Yes** in `verify_pr.py` if 0 executable probes are produced *(no silent `PASS`)* |
-| **Stage 3 — Executable Verification (Real Code)** | Runs contract tests, AST-validated probes in an isolated `python -I` subprocess with timeout, and optional fuzzing (`hypothesis`, `node --test`, `go test`). | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_target.py`](scripts/verify_target.py) · [`demo/run_demo.py`](demo/run_demo.py) | **Yes** *(counterexample, crash, or timeout)* |
-| **Stage 4 — Formal Proof (Lean 4)** | Rejects proof holes/bypasses (`sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, `implemented_by`, `@[extern]`), runs the Lean 4 kernel when installed, and supports closed-loop repair (`--repair-retries 1..3`). | [`scripts/verify_lean.py`](scripts/verify_lean.py) · [`scripts/verify_target.py`](scripts/verify_target.py) | **Yes** *(forbidden token, compiler error, or missing `lean` with `--require-lean`)* |
-| **Stage 5 — Standard Reports & Regressions** | Emits **SARIF v2.1.0**, **JUnit XML**, JSON, Markdown (`$GITHUB_STEP_SUMMARY`), and a runnable **`pytest`** regression suite. | [`scripts/report_formats.py`](scripts/report_formats.py) | Artifact output |
+| **1. Propose** | A coding/reasoning LLM reads changed code and suggests missing invariants, edge cases, and optional Lean 4 specs (`mlx` default, `ollama`, or `openai_compat`). | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_target.py`](scripts/verify_target.py) | Refuses silent `PASS` if 0 probes execute |
+| **2. Verify** | Deterministic verifiers try to break the real code: **CrossHair (Z3 SMT)**, isolated `python -I` probes, `pytest` / `Hypothesis` fuzzing (`node --test` / `go test`), and **Lean 4 kernel** (rejecting `sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, with optional `--repair-retries 1..3`). | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_lean.py`](scripts/verify_lean.py) | **Yes** *(counterexample, crash, timeout, or Lean error)* |
+| **3. Report** | Emits **SARIF v2.1.0**, **JUnit XML**, Markdown (`$GITHUB_STEP_SUMMARY`), JSON, and a runnable `pytest` regression suite. | [`scripts/report_formats.py`](scripts/report_formats.py) | Artifact output |
+
+> **Helpers & plumbing (outside the core loop):**
+> - **Setup helper (`llmfit`):** [`scripts/check_llm_fit.py`](scripts/check_llm_fit.py) checks RAM, context cap, est. tok/s, and license allowlist before pulling local weights.
+> - **Input/output plumbing:** `git diff` / AST selects changed functions; `SARIF v2.1.0` / `JUnit XML` plugs into GitHub Code Scanning, SonarQube, VS Code, and CI test tabs.
+
+### Choosing the Right Verifier
+
+| Use Case | Best Tool |
+| --- | --- |
+| **Small Python repo where you know the contract (`post:`)** | **`--crosshair-only`** *(Z3 SMT, zero LLM needed)* |
+| **PRs where rules aren't written yet** | **LLM (`--provider`) + `--crosshair` / probes** |
+| **Critical 1% math/auth/protocol proofs for *all* inputs** | **`DeepSeek-Prover-V2` + Lean 4 kernel (`--verify-lean`)** |
 
 ---
 
 ## Standardized Reports (SARIF v2.1.0 & JUnit XML)
 
-Like **Ruff**, **Semgrep**, **CodeQL**, and **SonarQube**, `proofgate` can emit industry-standard reports via [`scripts/report_formats.py`](scripts/report_formats.py) (stdlib-only):
+Like **Ruff**, **Semgrep**, **CodeQL**, and **SonarQube**, `proofgate` emits industry-standard reports via [`scripts/report_formats.py`](scripts/report_formats.py) (stdlib-only):
 
 ```bash
+# Zero-LLM symbolic verification (CrossHair / Z3) -> SARIF + JUnit XML
+python3 scripts/verify_pr.py \
+  --file demo/pr_examples/pricing_bug.py \
+  --crosshair-only \
+  --sarif reports/proofgate.sarif \
+  --junit-xml reports/proofgate-junit.xml
+
+# Full Propose -> Verify -> Report (LLM + CrossHair + Lean 4)
 python3 scripts/verify_pr.py \
   --git-diff origin/main...HEAD \
+  --crosshair \
   --verify-lean \
   --sarif reports/proofgate.sarif \
   --junit-xml reports/proofgate-junit.xml \
@@ -78,6 +83,7 @@ python3 scripts/verify_pr.py \
 | `PG010` | `InvariantViolation` | `error` | Executable probe violated its invariant (counterexample found) |
 | `PG011` | `ProbeRuntimeFailure` | `error` | Unexpected exception, crash, or timeout during probe |
 | `PG012` | `NoExecutableProbes` | `warning` | Model produced no executable probes (refused silent `PASS`) |
+| `PG013` | `CrossHairCounterexample` | `error` | CrossHair (Z3 SMT) found a counterexample violating a contract |
 | `PG020` | `LeanForbiddenToken` | `error` | Lean 4 spec/proof contains `sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, etc. |
 | `PG021` | `LeanKernelError` | `error` | Lean 4 compiler/kernel rejected the theorem or proof |
 | `PG030` | `ContractTestFailed` | `error` | Deterministic contract edge-case test failed |

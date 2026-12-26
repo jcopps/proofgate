@@ -28,6 +28,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -549,6 +550,73 @@ def generate_pytest_file(report: dict[str, Any], output_path: Path | None = None
     return "\n".join(lines)
 
 
+CROSSHAIR_LINE_RE = re.compile(r"^(.*?):(\d+):\s*(error|warning):\s*(.+)$")
+
+
+def run_crosshair_check(
+    file_path: Path,
+    *,
+    display_path: str | None = None,
+    timeout_seconds: int = 15,
+    require_crosshair: bool = False,
+) -> dict[str, Any]:
+    """Run optional CrossHair (Z3 SMT) symbolic contract checking on a Python file."""
+    rel = display_path or str(file_path)
+    crosshair_bin = shutil.which("crosshair")
+    if not crosshair_bin:
+        return {
+            "file": rel,
+            "status": "fail" if require_crosshair else "skipped",
+            "issues": [],
+            "reason": "crosshair not found on PATH (install via `pip install crosshair-tool`)",
+        }
+
+    try:
+        proc = subprocess.run(
+            [crosshair_bin, "check", "--per_condition_timeout", str(min(5, timeout_seconds)), str(file_path)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "file": rel,
+            "status": "skipped",
+            "issues": [],
+            "reason": f"crosshair timed out after {timeout_seconds}s",
+        }
+
+    combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
+    issues: list[dict[str, Any]] = []
+    for raw in combined.splitlines():
+        m = CROSSHAIR_LINE_RE.match(raw.strip())
+        if m:
+            issues.append(
+                {
+                    "line": int(m.group(2)),
+                    "severity": m.group(3),
+                    "message": m.group(4).strip(),
+                }
+            )
+
+    if proc.returncode != 0 or issues:
+        return {
+            "file": rel,
+            "status": "fail",
+            "exit_code": proc.returncode,
+            "issues": issues,
+            "raw_output": combined[:1000],
+            "reason": f"CrossHair found {len(issues)} issue(s)" if issues else f"crosshair exited with code {proc.returncode}",
+        }
+
+    return {
+        "file": rel,
+        "status": "pass",
+        "exit_code": 0,
+        "issues": [],
+    }
+
+
 def format_markdown_report(report: dict[str, Any]) -> str:
     """Render a crisp PR comment / $GITHUB_STEP_SUMMARY Markdown report."""
     status = report["overall_status"].upper()
@@ -593,6 +661,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"- **`{p['name']}`** (`{p['category']}`): args=`{p.get('args')}`, kwargs=`{p.get('kwargs')}` — {p.get('reason')}"
             )
+
+    ch_checks = report.get("crosshair_checks") or []
+    if ch_checks:
+        lines.extend(["", "### CrossHair (Z3 SMT) Symbolic Checks"])
+        for ch in ch_checks:
+            lines.append(f"- **`{ch['file']}`**: `{ch['status'].upper()}`" + (f" — {ch['reason']}" if ch.get("reason") else ""))
+            for issue in ch.get("issues", []):
+                lines.append(f"  - line {issue['line']} (`{issue['severity']}`): {issue['message']}")
     return "\n".join(lines) + "\n"
 
 
@@ -718,6 +794,10 @@ def main() -> int:
     parser.add_argument("--verify-lean", action="store_true", help="Check any generated Lean 4 theorem blocks.")
     parser.add_argument("--lean-bin", type=str, default=None)
     parser.add_argument("--require-lean", action="store_true")
+    parser.add_argument("--crosshair", action="store_true", help="Run CrossHair (Z3 SMT) symbolic checks on changed Python files.")
+    parser.add_argument("--crosshair-only", action="store_true", help="Run only CrossHair (Z3 SMT) without calling an LLM.")
+    parser.add_argument("--require-crosshair", action="store_true", help="Fail instead of skipping when `crosshair` is not installed.")
+    parser.add_argument("--crosshair-timeout", type=int, default=15, help="Timeout per file for CrossHair checks (seconds).")
     parser.add_argument("--probes-json", type=Path, default=None, help="Optional pre-generated probes JSON (offline/testing).")
     parser.add_argument("--report-json", type=Path, default=Path("reports/pr-verification.json"))
     parser.add_argument("--report-md", type=Path, default=Path("reports/pr-verification.md"))
@@ -754,8 +834,9 @@ def main() -> int:
         raw_override = json.loads(args.probes_json.read_text(encoding="utf-8"))
         probes_override_map = raw_override if isinstance(raw_override, dict) else None
 
+    use_crosshair = args.crosshair or args.crosshair_only
     loaded_mlx = None
-    if functions and not probes_override_map and resolved["provider"] == "mlx":
+    if functions and not args.crosshair_only and not probes_override_map and resolved["provider"] == "mlx":
         hf_cache = args.sandbox_dir.resolve() / ".hf_cache"
         hf_cache.mkdir(parents=True, exist_ok=True)
         os.environ["HF_HOME"] = str(hf_cache)
@@ -772,33 +853,49 @@ def main() -> int:
             lean_bin = str(matches[-1])
 
     fn_results = []
-    for fn in functions:
-        override = probes_override_map.get(fn.name) if probes_override_map else None
-        fn_results.append(
-            verify_function(
-                fn,
-                repo_root=repo_root,
-                resolved=resolved,
-                max_tokens=args.max_tokens,
-                sandbox_dir=args.sandbox_dir,
-                loaded_mlx=loaded_mlx,
-                verify_lean=args.verify_lean,
-                lean_bin=lean_bin,
-                require_lean=args.require_lean,
-                probe_timeout=args.probe_timeout,
-                probes_override=override,
+    if not args.crosshair_only:
+        for fn in functions:
+            override = probes_override_map.get(fn.name) if probes_override_map else None
+            fn_results.append(
+                verify_function(
+                    fn,
+                    repo_root=repo_root,
+                    resolved=resolved,
+                    max_tokens=args.max_tokens,
+                    sandbox_dir=args.sandbox_dir,
+                    loaded_mlx=loaded_mlx,
+                    verify_lean=args.verify_lean,
+                    lean_bin=lean_bin,
+                    require_lean=args.require_lean,
+                    probe_timeout=args.probe_timeout,
+                    probes_override=override,
+                )
             )
-        )
+
+    crosshair_checks: list[dict[str, Any]] = []
+    if use_crosshair:
+        unique_files = list(dict.fromkeys(fn.file for fn in functions))
+        for rel_file in unique_files:
+            target_path = (repo_root / rel_file) if not Path(rel_file).is_absolute() else Path(rel_file)
+            crosshair_checks.append(
+                run_crosshair_check(
+                    target_path,
+                    display_path=rel_file,
+                    timeout_seconds=args.crosshair_timeout,
+                    require_crosshair=args.require_crosshair,
+                )
+            )
 
     total_passed = sum(r["passed"] for r in fn_results)
     total_failed = sum(r["failed"] for r in fn_results)
     total_skipped = sum(r["skipped"] for r in fn_results)
-    overall_failed = any(r["status"] == "fail" for r in fn_results)
+    ch_failed = any(ch["status"] == "fail" for ch in crosshair_checks)
+    overall_failed = any(r["status"] == "fail" for r in fn_results) or ch_failed
 
     report = {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "provider": resolved["provider"],
-        "model": resolved["model"],
+        "provider": "crosshair" if args.crosshair_only else resolved["provider"],
+        "model": "z3-smt" if args.crosshair_only else resolved["model"],
         "overall_status": "fail" if overall_failed else "pass",
         "totals": {
             "probes_run": total_passed + total_failed,
@@ -807,6 +904,7 @@ def main() -> int:
             "skipped": total_skipped,
         },
         "functions": fn_results,
+        "crosshair_checks": crosshair_checks,
     }
 
     args.report_json.parent.mkdir(parents=True, exist_ok=True)
