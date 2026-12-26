@@ -54,6 +54,11 @@ RULES: dict[str, dict[str, str]] = {
         "shortDescription": "Prover model did not emit executable probes; refusing silent pass.",
         "level": "warning",
     },
+    "PG013": {
+        "name": "CrossHairCounterexample",
+        "shortDescription": "CrossHair (Z3 SMT) found a counterexample violating a contract.",
+        "level": "error",
+    },
     "PG020": {
         "name": "LeanForbiddenToken",
         "shortDescription": "Lean 4 spec or proof contains a forbidden proof hole or bypass token.",
@@ -284,6 +289,51 @@ def extract_pr_report_records(
                         "message": msg,
                     }
                 )
+
+    for ch in pr_report.get("crosshair_checks", []):
+        if ch.get("status") != "fail":
+            continue
+        rel_file = ch.get("file", "unknown")
+        issues = ch.get("issues") or []
+        if issues:
+            for issue in issues:
+                msg = str(issue.get("message", "CrossHair counterexample found"))
+                findings.append(
+                    {
+                        "rule_id": "PG013",
+                        "file": rel_file,
+                        "line": int(issue.get("line") or 1),
+                        "message": msg,
+                    }
+                )
+                junit_cases.append(
+                    {
+                        "classname": f"{rel_file}::crosshair",
+                        "name": f"line_{issue.get('line', 1)}",
+                        "status": "fail",
+                        "rule_id": "PG013",
+                        "message": msg,
+                    }
+                )
+        else:
+            msg = str(ch.get("reason") or "CrossHair check failed")
+            findings.append(
+                {
+                    "rule_id": "PG013",
+                    "file": rel_file,
+                    "line": 1,
+                    "message": msg,
+                }
+            )
+            junit_cases.append(
+                {
+                    "classname": f"{rel_file}::crosshair",
+                    "name": "crosshair_check",
+                    "status": "fail",
+                    "rule_id": "PG013",
+                    "message": msg,
+                }
+            )
 
     return findings, junit_cases
 
