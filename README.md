@@ -53,7 +53,19 @@ See [`.github/workflows/llm-hardware-gate.yml`](.github/workflows/llm-hardware-g
 .
 ├── .github/workflows/llm-hardware-gate.yml
 ├── configs/policy.example.json
+├── demo/
+│   ├── README.md
+│   ├── good_email_validator.py
+│   ├── bad_email_validator.py
+│   ├── run_demo.py
+│   └── evidence/
+│       ├── EVIDENCE.md
+│       └── email-validation-evidence.json
 ├── scripts/check_llm_fit.py
 ├── cleanup.sh
 └── README.md
 ```
+
+## Email Validation Demo (PASS vs FAIL)
+
+See [`demo/README.md`](demo/README.md) and captured evidence in [`demo/evidence/EVIDENCE.md`](demo/evidence/EVIDENCE.md) for a real end-to-end run using `mlx-community/DeepSeek-Prover-V2-7B-4bit` on Apple M3 Pro (`good_email_validator.py` → `PASS` 12/12, `bad_email_validator.py` → `FAIL` 3/12).

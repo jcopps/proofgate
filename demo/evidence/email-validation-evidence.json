@@ -1,0 +1,190 @@
+{
+  "timestamp_utc": "2026-12-26T09:36:17Z",
+  "model": "mlx-community/DeepSeek-Prover-V2-7B-4bit",
+  "load_seconds": 1.89,
+  "overall_status": "PASS (expected good=PASS and bad=FAIL)",
+  "targets": [
+    {
+      "file": "demo/good_email_validator.py",
+      "gate_status": "PASS",
+      "contract": {
+        "total": 12,
+        "passed_count": 12,
+        "failed_count": 0,
+        "status": "PASS",
+        "cases": [
+          {
+            "input": "alice@example.com",
+            "expected": true,
+            "actual": true,
+            "passed": true
+          },
+          {
+            "input": "alice.smith+tag@sub.example.org",
+            "expected": true,
+            "actual": true,
+            "passed": true
+          },
+          {
+            "input": "",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "@",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "alice@",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "@example.com",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "alice@localhost",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "alice@example..com",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "alice@.example.com",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "alice smith@example.com",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "a@b@c.com",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "alice@example.c",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          }
+        ]
+      },
+      "model_analysis": {
+        "prompt": "You are a formal verification assistant in an enterprise CI/CD gate called proofgate.\nFile: good_email_validator.py\nCode:\n```python\n\"\"\"Passing email validator example for the proofgate demo.\"\"\"\n\nfrom __future__ import annotations\n\nimport re\n\n_EMAIL_RE = re.compile(r\"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$\")\n\n\ndef is_valid_email(email: str) -> bool:\n    \"\"\"Return True if email satisfies basic structural invariants.\"\"\"\n    if not isinstance(email, str):\n        return False\n    if any(ch.isspace() for ch in email):\n        return False\n    if email.count(\"@\") != 1:\n        return False\n    local, domain = email.split(\"@\")\n    if not local or not domain:\n        return False\n    if local.startswith(\".\") or local.endswith(\".\") or \"..\" in local:\n        return False\n    if domain.startswith(\".\") or domain.endswith(\".\") or \"..\" in domain:\n        return False\n    labels = domain.split(\".\")\n    if len(labels) < 2 or any(not label or label.startswith(\"-\") or label.endswith(\"-\") for label in labels):\n        return False\n    return bool(_EMAIL_RE.fullmatch(email))\n```\nContract test status: PASS (12/12)\nFailing edge cases:\nNone (all contract checks passed).\n\nRespond concisely with:\n1. GATE VERDICT: PASS or FAIL\n2. One-sentence reason referencing the email invariant(s)\n3. A short Lean 4 theorem signature stating the exact email invariant that holds or fails.\n",
+        "output": "### 1. GATE VERDICT: PASS\n\n### 2. One-sentence reason referencing the email invariant(s)\nThe `is_valid_email` function correctly implements the email validation rules specified in the problem statement. The function enforces the following invariants:\n1. The email must be a non-empty string.\n2. The email must contain exactly one `@` symbol.\n3. The local part and domain part of the email must be non-empty.\n4. The local part and domain part of the email must not start or end with a dot (.).\n5. The domain part must not contain two consecutive dots (..).\n6. The domain part must not contain any invalid characters like `-` at the start or end of a label.\n7. The domain part must have at least two labels (i.e., at least two `.`s).\n8. The entire email must match the regular expression `^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$`.\n\n### 3. A short Lean 4 theorem signature stating the exact email invariant that holds or fails.\nThe Lean 4 theorem signature for the `is_valid_email` function is:\n```lean4\ntheorem is_valid_email_correct (email : String) : is_valid_email email \u2194 _\n```\n\n### Explanation:\n- The",
+        "output_tokens": 321,
+        "gen_seconds": 12.36,
+        "measured_tps": 25.97
+      }
+    },
+    {
+      "file": "demo/bad_email_validator.py",
+      "gate_status": "FAIL",
+      "contract": {
+        "total": 12,
+        "passed_count": 3,
+        "failed_count": 9,
+        "status": "FAIL",
+        "cases": [
+          {
+            "input": "alice@example.com",
+            "expected": true,
+            "actual": true,
+            "passed": true
+          },
+          {
+            "input": "alice.smith+tag@sub.example.org",
+            "expected": true,
+            "actual": true,
+            "passed": true
+          },
+          {
+            "input": "",
+            "expected": false,
+            "actual": false,
+            "passed": true
+          },
+          {
+            "input": "@",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "alice@",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "@example.com",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "alice@localhost",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "alice@example..com",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "alice@.example.com",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "alice smith@example.com",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "a@b@c.com",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          },
+          {
+            "input": "alice@example.c",
+            "expected": false,
+            "actual": true,
+            "passed": false
+          }
+        ]
+      },
+      "model_analysis": {
+        "prompt": "You are a formal verification assistant in an enterprise CI/CD gate called proofgate.\nFile: bad_email_validator.py\nCode:\n```python\n\"\"\"Intentionally flawed email validator example for the proofgate demo.\"\"\"\n\nfrom __future__ import annotations\n\n\ndef is_valid_email(email: str) -> bool:\n    \"\"\"Buggy validator: only checks for the presence of '@'.\"\"\"\n    return \"@\" in email\n```\nContract test status: FAIL (3/12)\nFailing edge cases:\n- '@': expected False, got True\n- 'alice@': expected False, got True\n- '@example.com': expected False, got True\n- 'alice@localhost': expected False, got True\n- 'alice@example..com': expected False, got True\n- 'alice@.example.com': expected False, got True\n- 'alice smith@example.com': expected False, got True\n- 'a@b@c.com': expected False, got True\n- 'alice@example.c': expected False, got True\n\nRespond concisely with:\n1. GATE VERDICT: PASS or FAIL\n2. One-sentence reason referencing the email invariant(s)\n3. A short Lean 4 theorem signature stating the exact email invariant that holds or fails.\n",
+        "output": "### 1. GATE VERDICT: FAIL\n\n### 2. One-sentence reason referencing the email invariant(s)\nThe `is_valid_email` function incorrectly implements an email validator. It only checks for the presence of the `@` symbol, which is a necessary but not sufficient condition for a valid email address. The function fails to validate the domain, TLD, and other required components of a valid email address.\n\n### 3. A short Lean 4 theorem signature stating the exact email invariant that holds or fails.\nThe Lean 4 theorem signature for the email invariant that holds or fails is:\n\n```lean4\ntheorem bad_email_validator_fails (email : String) : \n    is_valid_email email \u2194 \"@\" \u2208 email := by\n  sorry\n```\n\nThis theorem states that the `is_valid_email` function correctly implements the invariant that an email is valid if and only if the `@` symbol is present in the string. The `is_valid_email` function does not correctly validate the domain, TLD, etc., as required for a valid email address.",
+        "output_tokens": 246,
+        "gen_seconds": 9.21,
+        "measured_tps": 26.7
+      }
+    }
+  ]
+}
