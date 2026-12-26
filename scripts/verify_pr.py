@@ -629,24 +629,26 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         f"(`{report['totals']['passed']}` pass, **`{report['totals']['failed']}` fail**, "
         f"`{report['totals']['skipped']}` skipped)",
     ]
-    if not report["functions"]:
+    ch_checks = report.get("crosshair_checks") or []
+    if not report["functions"] and not ch_checks:
         lines.append("\n> No added or modified Python functions detected in this PR.")
         return "\n".join(lines) + "\n"
 
-    lines.extend(
-        [
-            "",
-            "| Function | File | Risk | Passed | Failed | Lean 4 | Status |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
-        ]
-    )
-    for fn_res in report["functions"]:
-        fn = fn_res["function"]
-        lean_status = (fn_res.get("lean_check") or {}).get("status", "skipped")
-        lines.append(
-            f"| `{fn['name']}` | `{fn['file']}:{fn['lineno']}` | {fn['risk_score']} | "
-            f"{fn_res['passed']} | {fn_res['failed']} | `{lean_status}` | **{fn_res['status'].upper()}** |"
+    if report["functions"]:
+        lines.extend(
+            [
+                "",
+                "| Function | File | Risk | Passed | Failed | Lean 4 | Status |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+            ]
         )
+        for fn_res in report["functions"]:
+            fn = fn_res["function"]
+            lean_status = (fn_res.get("lean_check") or {}).get("status", "skipped")
+            lines.append(
+                f"| `{fn['name']}` | `{fn['file']}:{fn['lineno']}` | {fn['risk_score']} | "
+                f"{fn_res['passed']} | {fn_res['failed']} | `{lean_status}` | **{fn_res['status'].upper()}** |"
+            )
 
     for fn_res in report["functions"]:
         if fn_res.get("model_error"):
@@ -662,7 +664,6 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"- **`{p['name']}`** (`{p['category']}`): args=`{p.get('args')}`, kwargs=`{p.get('kwargs')}` — {p.get('reason')}"
             )
 
-    ch_checks = report.get("crosshair_checks") or []
     if ch_checks:
         lines.extend(["", "### CrossHair (Z3 SMT) Symbolic Checks"])
         for ch in ch_checks:
