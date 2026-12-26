@@ -163,6 +163,93 @@ export PROOFGATE_MODEL=deepseek-r1:8b
 python3 demo/run_demo.py --all
 ```
 
+### Sample Commands for Other Models
+
+Check hardware fit first for any local model:
+
+```bash
+llmfit --ram 12G info "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B"
+```
+
+**MLX (Apple Silicon — local isolated sandbox):**
+
+```bash
+# Default: formal theorem proving / Lean 4 diagnostics (3.62 GiB)
+.sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all \
+  --provider mlx \
+  --model mlx-community/DeepSeek-Prover-V2-7B-4bit
+
+# Fast reasoning / low-RAM laptops (~5.6 GB)
+.sandbox-prover-v2/.venv/bin/python scripts/check_llm_fit.py \
+  --skip-llmfit --smoke-test \
+  --provider mlx \
+  --model microsoft/Phi-4-mini-flash-reasoning
+
+# Coding-focused 7B (4-bit MLX)
+.sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all \
+  --provider mlx \
+  --model lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit
+
+# Lightweight general model (~2.5 GB at 8-bit)
+.sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all \
+  --provider mlx \
+  --model Qwen/Qwen2.5-1.5B-Instruct
+
+# Moonshot AI text MoE (16B total / ~3B active, ~9.5 GB at 4-bit)
+.sandbox-prover-v2/.venv/bin/python scripts/check_llm_fit.py \
+  --skip-llmfit --smoke-test \
+  --provider mlx \
+  --model mlx-community/Moonlight-16B-A3B-Instruct-4-bit
+```
+
+**Ollama (local or remote server):**
+
+```bash
+# Coding model
+python3 demo/run_demo.py --all --provider ollama --model qwen2.5-coder:7b
+
+# Reasoning model
+python3 demo/run_demo.py --all --provider ollama --model deepseek-r1:8b
+
+# Lightweight / fast CI smoke test
+python3 scripts/check_llm_fit.py --skip-llmfit --smoke-test \
+  --provider ollama --model llama3.2:3b
+
+# Remote Ollama host
+python3 scripts/check_llm_fit.py --skip-llmfit --smoke-test \
+  --provider ollama --model qwen2.5-coder:7b \
+  --base-url http://ollama.internal:11434
+```
+
+**OpenAI-compatible servers & gateways (`openai_compat`):**
+
+```bash
+# OpenAI API
+OPENAI_API_KEY="sk-..." python3 demo/run_demo.py --all \
+  --provider openai_compat \
+  --model gpt-4o-mini \
+  --base-url https://api.openai.com/v1
+
+# Local LM Studio server (no API key required on localhost)
+python3 demo/run_demo.py --all \
+  --provider openai_compat \
+  --model qwen2.5-coder-7b-instruct \
+  --base-url http://127.0.0.1:1234/v1
+
+# Local llama.cpp `llama-server` (no API key required on localhost)
+python3 scripts/check_llm_fit.py --skip-llmfit --smoke-test \
+  --provider openai_compat \
+  --model local-model \
+  --base-url http://127.0.0.1:8080/v1
+
+# Self-hosted vLLM / enterprise gateway with a custom secret env var
+VLLM_API_KEY="..." python3 scripts/check_llm_fit.py --skip-llmfit --smoke-test \
+  --provider openai_compat \
+  --model deepseek-ai/DeepSeek-R1-0528-Qwen3-8B \
+  --base-url https://vllm.internal/v1 \
+  --api-key-env VLLM_API_KEY
+```
+
 ---
 
 ## Use `proofgate` in Your Own Repository
