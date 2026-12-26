@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load_fn(rel_path: str, func_name: str):

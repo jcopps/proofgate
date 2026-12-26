@@ -495,8 +495,16 @@ def execute_probe_subprocess(
     }
 
 
-def generate_pytest_file(report: dict[str, Any]) -> str:
+def generate_pytest_file(report: dict[str, Any], output_path: Path | None = None) -> str:
     """Emit a clean pytest regression test file from all failing/passing probes."""
+    depth = 1
+    if output_path is not None:
+        try:
+            rel_out = output_path.resolve().relative_to(Path.cwd().resolve())
+            depth = max(1, len(rel_out.parts) - 1)
+        except ValueError:
+            depth = 1
+    parents_expr = f"Path(__file__).resolve().parents[{depth}]"
     lines = [
         '"""Auto-generated regression tests produced by proofgate verify_pr.py."""',
         "",
@@ -504,7 +512,7 @@ def generate_pytest_file(report: dict[str, Any]) -> str:
         "from pathlib import Path",
         "import pytest",
         "",
-        "ROOT = Path(__file__).resolve().parent.parent",
+        f"ROOT = {parents_expr}",
         "",
         "",
         "def _load_fn(rel_path: str, func_name: str):",
@@ -806,7 +814,7 @@ def main() -> int:
     args.report_md.write_text(md, encoding="utf-8")
 
     args.emit_pytest.parent.mkdir(parents=True, exist_ok=True)
-    args.emit_pytest.write_text(generate_pytest_file(report), encoding="utf-8")
+    args.emit_pytest.write_text(generate_pytest_file(report, output_path=args.emit_pytest), encoding="utf-8")
 
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:
