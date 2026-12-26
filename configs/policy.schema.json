@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "proofgate Policy",
+  "description": "Configuration schema for scripts/check_llm_fit.py",
+  "type": "object",
+  "required": ["model"],
+  "properties": {
+    "model": {
+      "type": "string",
+      "description": "Target Hugging Face MLX model ID for smoke testing."
+    },
+    "llmfit_model_query": {
+      "type": "string",
+      "description": "Optional model ID queried in `llmfit info` when the exact quant repo is not indexed."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Optional human-readable explanation (e.g. why a proxy llmfit_model_query is used)."
+    },
+    "ram_cap_gb": {
+      "type": "number",
+      "minimum": 1,
+      "description": "Memory ceiling in GB passed to `llmfit --ram <N>G` (e.g. 12 for Metal on 18 GB Apple Silicon)."
+    },
+    "max_context": {
+      "type": "integer",
+      "minimum": 128,
+      "description": "Token context cap passed to `llmfit --max-context <N>`."
+    },
+    "min_fit_level": {
+      "type": "string",
+      "enum": ["too_tight", "marginal", "good", "perfect"],
+      "default": "good"
+    },
+    "max_memory_utilization_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 85.0
+    },
+    "min_estimated_tps": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0.0
+    },
+    "allowed_licenses": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Case-insensitive license allowlist (e.g. ['mit', 'apache-2.0'])."
+    },
+    "smoke_test": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "prompt": { "type": "string" },
+        "max_tokens": { "type": "integer", "minimum": 1, "default": 128 },
+        "min_measured_tps": { "type": "number", "minimum": 0, "default": 0.0 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true
+}

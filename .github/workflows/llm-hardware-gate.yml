@@ -1,5 +1,7 @@
 name: LLM Hardware Fit & MLX Smoke Gate
 
+# Enterprise tip: in production forks, pin third-party actions to full commit SHAs
+# instead of mutable tags like @v4. Dependabot (.github/dependabot.yml) keeps them current.
 on:
   pull_request:
     paths:
@@ -8,6 +10,24 @@ on:
       - ".github/workflows/llm-hardware-gate.yml"
   workflow_dispatch:
     inputs:
+      policy_path:
+        description: "Path to JSON policy file"
+        type: string
+        default: "configs/policy.example.json"
+      run_smoke_test:
+        description: "Download model into isolated sandbox and run MLX smoke test"
+        type: boolean
+        default: false
+      model_id:
+        description: "Override Hugging Face MLX model repo"
+        type: string
+        default: "mlx-community/DeepSeek-Prover-V2-7B-4bit"
+  workflow_call:
+    inputs:
+      policy_path:
+        description: "Path to JSON policy file"
+        type: string
+        default: "configs/policy.example.json"
       run_smoke_test:
         description: "Download model into isolated sandbox and run MLX smoke test"
         type: boolean
@@ -17,13 +37,17 @@ on:
         type: string
         default: "mlx-community/DeepSeek-Prover-V2-7B-4bit"
 
+concurrency:
+  group: llm-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   llm-hardware-gate:
-    # Use an Apple Silicon self-hosted runner for real Metal/MLX smoke tests.
-    # For policy-only llmfit checks, ubuntu-latest with --profile works as well.
+    # Apple Silicon self-hosted runner for real Metal/MLX smoke tests.
+    # For policy-only checks without Metal, run scripts/check_llm_fit.py on ubuntu-latest with --profile.
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 20
 
@@ -51,11 +75,11 @@ jobs:
       - name: Run llmfit policy gate
         run: |
           python3 scripts/check_llm_fit.py \
-            --policy configs/policy.example.json \
+            --policy "${{ inputs.policy_path || 'configs/policy.example.json' }}" \
             --report reports/llmfit-report.json
 
       - name: Run ephemeral MLX smoke test (isolated venv + HF cache)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_smoke_test }}
+        if: ${{ inputs.run_smoke_test }}
         run: |
           set -euo pipefail
           export UV_CACHE_DIR="${SANDBOX_DIR}/.uv_cache"
@@ -64,10 +88,10 @@ jobs:
           uv venv "${SANDBOX_DIR}/.venv"
           uv pip install --python "${SANDBOX_DIR}/.venv/bin/python" mlx-lm
           "${SANDBOX_DIR}/.venv/bin/python" scripts/check_llm_fit.py \
-            --policy configs/policy.example.json \
+            --policy "${{ inputs.policy_path || 'configs/policy.example.json' }}" \
             --skip-llmfit \
             --smoke-test \
-            --model "${{ inputs.model_id }}" \
+            --model "${{ inputs.model_id || 'mlx-community/DeepSeek-Prover-V2-7B-4bit' }}" \
             --sandbox-dir "${SANDBOX_DIR}" \
             --report reports/mlx-smoke-report.json
 

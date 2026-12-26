@@ -190,6 +190,49 @@ def run_mlx_smoke_test(
     }
 
 
+def format_step_summary(report: dict[str, Any]) -> str:
+    """Format a concise Markdown summary suitable for $GITHUB_STEP_SUMMARY."""
+    status_icon = "PASS" if report.get("overall_status") == "passed" else "FAIL"
+    lines = [
+        f"## proofgate Result: **{status_icon}**",
+        "",
+        f"- **Target model:** `{report.get('target_model')}`",
+        f"- **Policy:** `{report.get('policy')}`",
+    ]
+    llmfit_gate = report.get("llmfit_gate")
+    if llmfit_gate:
+        lines.extend(["", f"### llmfit Policy Gate: `{llmfit_gate['status'].upper()}`"])
+        if llmfit_gate.get("checks"):
+            lines.extend(
+                [
+                    "",
+                    "| Check | Actual | Threshold | Result |",
+                    "| --- | --- | --- | --- |",
+                ]
+            )
+            for chk in llmfit_gate["checks"]:
+                res = "PASS" if chk["passed"] else "FAIL"
+                lines.append(
+                    f"| `{chk['check']}` | `{chk['actual']}` | `{chk['threshold']}` | **{res}** |"
+                )
+        elif llmfit_gate.get("reason"):
+            lines.append(f"\n> {llmfit_gate['reason']}")
+
+    smoke = report.get("mlx_smoke_test")
+    if smoke:
+        lines.extend(["", f"### MLX Smoke Test: `{smoke['status'].upper()}`"])
+        if "measured_tps" in smoke:
+            lines.append(
+                f"- Load: `{smoke['load_seconds']} s` | Gen: `{smoke['gen_seconds']} s` "
+                f"| Tokens: `{smoke['output_tokens']}` | Speed: **`{smoke['measured_tps']} tok/s`** "
+                f"(min `{smoke['min_measured_tps']} tok/s`)"
+            )
+        elif smoke.get("reason"):
+            lines.append(f"\n> {smoke['reason']}")
+
+    return "\n".join(lines) + "\n"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="CI/CD hardware-fit and ephemeral MLX smoke-test gate."
@@ -257,6 +300,12 @@ def main() -> int:
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
+
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as fh:
+            fh.write(format_step_summary(report))
+
     print(json.dumps(report, indent=2))
     return 1 if failed else 0
 

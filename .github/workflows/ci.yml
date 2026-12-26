@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev test runner
+        run: python3 -m pip install --upgrade pip pytest
+
+      - name: Validate JSON config files
+        run: |
+          python3 -m json.tool configs/policy.example.json > /dev/null
+          python3 -m json.tool configs/policy.schema.json > /dev/null
+
+      - name: Run unit tests
+        run: pytest
+
+      - name: Verify contract-only demo (good=PASS, bad=FAIL)
+        run: |
+          python3 demo/run_demo.py --all --contract-only --evidence-dir /tmp/proofgate-demo-evidence

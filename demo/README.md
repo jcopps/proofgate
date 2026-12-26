@@ -17,7 +17,13 @@ This directory demonstrates **passing** and **failing** code moving through `pro
 
 ## How to Run
 
-Assuming the isolated sandbox (`.sandbox-prover-v2`) is already set up from the root README:
+### Fast mode (no MLX or model download required)
+
+```bash
+python3 demo/run_demo.py --all --contract-only
+```
+
+### Full mode (uses cached local MLX model in `.sandbox-prover-v2`)
 
 ```bash
 # Run both examples and regenerate demo/evidence/

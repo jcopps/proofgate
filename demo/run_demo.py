@@ -149,8 +149,10 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
     for item in evidence["targets"]:
         c = item["contract"]
         m = item["model_analysis"]
+        tok_cell = str(m["output_tokens"]) if m else "skipped"
+        tps_cell = f"{m['measured_tps']} tok/s" if m else "skipped"
         lines.append(
-            f"| `{item['file']}` | {c['passed_count']}/{c['total']} | **{item['gate_status']}** | {m['output_tokens']} | {m['measured_tps']} tok/s |"
+            f"| `{item['file']}` | {c['passed_count']}/{c['total']} | **{item['gate_status']}** | {tok_cell} | {tps_cell} |"
         )
     for item in evidence["targets"]:
         c = item["contract"]
@@ -171,16 +173,17 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
                 lines.append(
                     f"- `{r['input']!r}` → expected `{r['expected']}`, got `{r['actual']}`"
                 )
-        lines.extend(
-            [
-                "",
-                f"### Model Output (`{m['measured_tps']} tok/s`, `{m['gen_seconds']} s`)",
-                "",
-                "````text",
-                m["output"],
-                "````",
-            ]
-        )
+        if m:
+            lines.extend(
+                [
+                    "",
+                    f"### Model Output (`{m['measured_tps']} tok/s`, `{m['gen_seconds']} s`)",
+                    "",
+                    "````text",
+                    m["output"],
+                    "````",
+                ]
+            )
     out_path.write_text("\n".join(lines) + "\n")
 
 
@@ -208,6 +211,11 @@ def main() -> int:
         help="Max tokens to generate per target.",
     )
     parser.add_argument(
+        "--contract-only",
+        action="store_true",
+        help="Run only deterministic contract checks (skip MLX model download/inference).",
+    )
+    parser.add_argument(
         "--evidence-dir",
         type=Path,
         default=Path("demo/evidence"),
@@ -215,31 +223,37 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    hf_cache = args.sandbox_dir.resolve() / ".hf_cache"
-    hf_cache.mkdir(parents=True, exist_ok=True)
-    os.environ["HF_HOME"] = str(hf_cache)
-    os.environ["HF_HUB_CACHE"] = str(hf_cache / "hub")
-    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-
-    from mlx_lm import load
-
     targets = (
         [Path("demo/good_email_validator.py"), Path("demo/bad_email_validator.py")]
         if args.all
         else [args.target]
     )
 
-    t_load = time.perf_counter()
-    model, tokenizer = load(args.model)
-    load_seconds = round(time.perf_counter() - t_load, 2)
+    model = None
+    tokenizer = None
+    load_seconds = 0.0
+    if not args.contract_only:
+        hf_cache = args.sandbox_dir.resolve() / ".hf_cache"
+        hf_cache.mkdir(parents=True, exist_ok=True)
+        os.environ["HF_HOME"] = str(hf_cache)
+        os.environ["HF_HUB_CACHE"] = str(hf_cache / "hub")
+        os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
+        from mlx_lm import load
+
+        t_load = time.perf_counter()
+        model, tokenizer = load(args.model)
+        load_seconds = round(time.perf_counter() - t_load, 2)
 
     results = []
     for target in targets:
         code = target.read_text()
         contract = run_contract_checks(target)
-        model_analysis = run_model_check(
-            model, tokenizer, target, code, contract, args.max_tokens
-        )
+        model_analysis = None
+        if not args.contract_only:
+            model_analysis = run_model_check(
+                model, tokenizer, target, code, contract, args.max_tokens
+            )
         results.append(
             {
                 "file": str(target),
@@ -274,11 +288,15 @@ def main() -> int:
     json_path.write_text(json.dumps(evidence, indent=2) + "\n")
     write_markdown_summary(evidence, md_path)
 
-    print(f"Loaded {args.model} in {load_seconds}s")
+    if args.contract_only:
+        print("Contract-only mode (MLX inference skipped)")
+    else:
+        print(f"Loaded {args.model} in {load_seconds}s")
     for r in results:
         c = r["contract"]
         m = r["model_analysis"]
-        print(f"  [{r['gate_status']}] {r['file']} ({c['passed_count']}/{c['total']} tests, {m['measured_tps']} tok/s)")
+        speed = f", {m['measured_tps']} tok/s" if m else ""
+        print(f"  [{r['gate_status']}] {r['file']} ({c['passed_count']}/{c['total']} tests{speed})")
     print(f"Evidence written to:\n  - {json_path}\n  - {md_path}")
     return exit_code
 
