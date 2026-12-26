@@ -1,20 +1,24 @@
 # proofgate
 
-**Enterprise CI/CD gate for local LLM hardware-fit checks (`llmfit`) and swappable provider smoke tests.**
+**Gate software releases with mathematical verification using open-source LLMs.**
 
-`proofgate` helps engineering teams avoid out-of-memory crashes, unapproved model licenses, and slow runtimes before shipping LLM workloads — defaulting to local Apple Silicon (**`mlx`** + **`mlx-community/DeepSeek-Prover-V2-7B-4bit`**), with drop-in support for **`ollama`** and any **OpenAI-compatible** API (`vLLM`, LM Studio, `llama-server`, OpenAI, Groq, Together, enterprise gateways).
+`proofgate` helps engineering teams gate pull requests and software releases using **deterministic invariant checks** and **open-source prover LLMs** (defaulting to `DeepSeek-Prover-V2-7B-4bit`) that diagnose failing edge cases and draft Lean 4 theorem specifications.
+
+- **Today:** Deterministic contract tests enforce the hard `PASS`/`FAIL` exit code, while the LLM diagnoses violated invariants and drafts Lean 4 theorem sketches.
+- **How it runs:** Pre-flight hardware/license gating uses [`llmfit`](https://github.com/AlexsJones/llmfit) so models fit your CI runners; inference supports swappable backends (**`mlx`** default on Apple Silicon, **`ollama`**, or any **OpenAI-compatible** endpoint).
+- **Roadmap:** Automated Lean 4 kernel checking (`elan`/`lean`/`lake` rejecting `sorry` and type-check failures) + differential/property-based test generation for arbitrary Python/JS/Go codebases.
 
 ```mermaid
 flowchart LR
-    A["Pull Request / Dispatch"] --> B["Tier 1: Fast Policy Gate (seconds)"]
-    B --> C["llmfit hardware fit, RAM %, license, est. tok/s"]
-    B --> D["Deterministic contract tests (pytest)"]
+    A["Pull Request / Release"] --> B["Tier 1: Fast Gate (seconds)"]
+    B --> C["Contract / Invariant Tests (pytest)"]
+    B --> D["Pre-flight Policy Check (llmfit: RAM, license, est. tok/s)"]
     C --> E{"Pass?"}
     D --> E
-    E -- No --> F["Block PR (exit 1) + Job Summary"]
-    E -- Yes --> G["Tier 2 (optional): Provider Smoke Test"]
-    G --> H["mlx (default) / ollama / openai_compat"]
-    H --> I["Upload JSON report + cleanup (if: always)"]
+    E -- No --> F["Block Release (exit 1) + Job Summary"]
+    E -- Yes --> G["Tier 2 (optional): Open-Source Prover LLM"]
+    G --> H["Scenario Diagnosis & Lean 4 Spec Sketch (mlx / ollama / openai_compat)"]
+    H --> I["Upload Evidence Artifact + Cleanup (if: always)"]
 ```
 
 ---

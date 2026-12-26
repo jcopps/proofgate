@@ -1,7 +1,7 @@
 [project]
 name = "proofgate"
 version = "0.1.0"
-description = "Enterprise CI/CD gate for local LLM hardware-fit checks (llmfit) and ephemeral MLX smoke tests."
+description = "Gate software releases with invariant and formal-verification checks using open-source LLMs."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
