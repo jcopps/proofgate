@@ -52,7 +52,6 @@ jobs:
     timeout-minutes: 20
 
     env:
-      SANDBOX_DIR: ${{ runner.temp }}/llm-gate-sandbox
       LLMFIT_VERSION: v1.1.26
 
     steps:
@@ -62,6 +61,7 @@ jobs:
       - name: Install llmfit (SHA-256 verified)
         run: |
           set -euo pipefail
+          SANDBOX_DIR="${RUNNER_TEMP}/llm-gate-sandbox"
           ASSET="llmfit-${LLMFIT_VERSION}-aarch64-apple-darwin.tar.gz"
           URL="https://github.com/AlexsJones/llmfit/releases/download/${LLMFIT_VERSION}"
           mkdir -p "${SANDBOX_DIR}/bin"
@@ -82,6 +82,7 @@ jobs:
         if: ${{ inputs.run_smoke_test }}
         run: |
           set -euo pipefail
+          SANDBOX_DIR="${RUNNER_TEMP}/llm-gate-sandbox"
           export UV_CACHE_DIR="${SANDBOX_DIR}/.uv_cache"
           export HF_HOME="${SANDBOX_DIR}/.hf_cache"
           export HF_HUB_DISABLE_XET=1
@@ -105,4 +106,4 @@ jobs:
 
       - name: Remove isolated sandbox (venv, caches, model weights)
         if: always()
-        run: rm -rf "${SANDBOX_DIR}"
+        run: rm -rf "${RUNNER_TEMP}/llm-gate-sandbox"
