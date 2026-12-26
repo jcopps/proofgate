@@ -133,6 +133,18 @@ jobs:
             --model "${{ inputs.model_id || 'mlx-community/DeepSeek-Prover-V2-7B-4bit' }}" \
             --report reports/smoke-report.json
 
+      - name: "Run Lean 4 check on smoke-test output (rejects sorry/admit; uses lean if installed)"
+        if: ${{ inputs.run_smoke_test }}
+        run: |
+          python3 -c "
+          import json, pathlib, subprocess, sys
+          data = json.loads(pathlib.Path('reports/smoke-report.json').read_text())
+          preview = (data.get('smoke_test') or {}).get('output_preview', '')
+          tmp = pathlib.Path('reports/smoke-preview.md')
+          tmp.write_text(preview)
+          sys.exit(subprocess.call([sys.executable, 'scripts/verify_lean.py', '--from-text', str(tmp), '--report', 'reports/lean-verify-report.json']))
+          "
+
       - name: Upload CI gate report artifacts
         if: always()
         uses: actions/upload-artifact@v4

@@ -1,9 +1,10 @@
-# proofgate Email Validation Demo
+# proofgate Email Validation Demo (3-Stage Pipeline)
 
-This directory demonstrates **passing** and **failing** code moving through `proofgate` using:
+This directory demonstrates **passing** and **failing** code moving through all 3 stages of `proofgate`:
 
-1. **Deterministic contract checks** (12 email-validation edge cases), and
-2. **Real local MLX inference** via `mlx-community/DeepSeek-Prover-V2-7B-4bit` running on Apple Silicon.
+1. **Stage 1 — Deterministic contract checks** (12 email-validation edge cases),
+2. **Stage 2 — Open-source prover LLM** (`mlx-community/DeepSeek-Prover-V2-7B-4bit` by default, swappable to `ollama` or `openai_compat`), and
+3. **Stage 3 — Lean 4 verification** ([`scripts/verify_lean.py`](../scripts/verify_lean.py)), rejecting `sorry`/`admit`/`axiom`/`unsafe` and kernel-checking companion specs when `lean` is installed (plus scanning any ```` ```lean4 ```` blocks emitted by the LLM).
 
 ## Files
 
@@ -11,7 +12,9 @@ This directory demonstrates **passing** and **failing** code moving through `pro
 | --- | --- |
 | [`good_email_validator.py`](good_email_validator.py) | Proper structural email validator (**12/12 tests → `PASS`**) |
 | [`bad_email_validator.py`](bad_email_validator.py) | Intentionally buggy validator (`"@" in email`, **3/12 tests → `FAIL`**) |
-| [`run_demo.py`](run_demo.py) | Runs contract checks + local MLX model analysis and writes evidence |
+| [`lean/good_email_spec.lean`](lean/good_email_spec.lean) | Pure Lean 4 formal spec with proven theorems (zero `sorry`, no Mathlib needed) |
+| [`lean/bad_email_spec.lean`](lean/bad_email_spec.lean) | Flawed Lean 4 spec containing `sorry` (**rejected by `verify_lean.py`**) |
+| [`run_demo.py`](run_demo.py) | Runs all 3 stages and writes JSON + Markdown evidence |
 | [`evidence/EVIDENCE.md`](evidence/EVIDENCE.md) | Captured unedited PASS/FAIL evidence from a real run |
 | [`evidence/email-validation-evidence.json`](evidence/email-validation-evidence.json) | Machine-readable JSON evidence for CI artifacts |
 

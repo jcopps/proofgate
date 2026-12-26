@@ -4,41 +4,42 @@
 
 `proofgate` helps engineering teams gate pull requests and software releases using **deterministic invariant checks** and **open-source prover LLMs** (defaulting to `DeepSeek-Prover-V2-7B-4bit`) that diagnose failing edge cases and draft Lean 4 theorem specifications.
 
-- **Today:** Deterministic contract tests enforce the hard `PASS`/`FAIL` exit code, while the LLM diagnoses violated invariants and drafts Lean 4 theorem sketches.
-- **How it runs:** Pre-flight hardware/license gating uses [`llmfit`](https://github.com/AlexsJones/llmfit) so models fit your CI runners; inference supports swappable backends (**`mlx`** default on Apple Silicon, **`ollama`**, or any **OpenAI-compatible** endpoint).
-- **Roadmap:** Automated Lean 4 kernel checking (`elan`/`lean`/`lake` rejecting `sorry` and type-check failures) + differential/property-based test generation for arbitrary Python/JS/Go codebases.
+- **Today (3-stage gate):**
+  1. **Stage 1 — Deterministic contract tests:** Enforces concrete edge-case invariants directly against the real executable code.
+  2. **Stage 2 — Open-source prover LLM (`DeepSeek-Prover-V2-7B-4bit` by default):** Diagnoses violated invariants and drafts Lean 4 theorem specs via swappable backends (**`mlx`**, **`ollama`**, or any **OpenAI-compatible** endpoint).
+  3. **Stage 3 — Lean 4 verification (`scripts/verify_lean.py`):** Rejects unverified/unsafe proof holes (`sorry`, `admit`, `axiom`, `unsafe`, `implemented_by`, `@[extern]`) and runs the real **`lean` kernel compiler** whenever Lean 4 is installed.
+- **How it runs:** Pre-flight hardware/license gating uses [`llmfit`](https://github.com/AlexsJones/llmfit) so models fit your CI runners before weights are downloaded.
 
 ```mermaid
 flowchart LR
-    A["Pull Request / Release"] --> B["Tier 1: Fast Gate (seconds)"]
-    B --> C["Contract / Invariant Tests (pytest)"]
-    B --> D["Pre-flight Policy Check (llmfit: RAM, license, est. tok/s)"]
-    C --> E{"Pass?"}
-    D --> E
-    E -- No --> F["Block Release (exit 1) + Job Summary"]
-    E -- Yes --> G["Tier 2 (optional): Open-Source Prover LLM"]
-    G --> H["Scenario Diagnosis & Lean 4 Spec Sketch (mlx / ollama / openai_compat)"]
-    H --> I["Upload Evidence Artifact + Cleanup (if: always)"]
+    A["Pull Request / Release"] --> B["Stage 1: Contract Tests (pytest)"]
+    A --> C["Pre-flight Policy (llmfit: RAM, license, est. tok/s)"]
+    B --> D["Stage 2: Open-Source Prover LLM"]
+    C --> D
+    D --> E["Stage 3: Lean 4 Verifier (verify_lean.py)"]
+    E --> F{"sorry / compiler error / failed test?"}
+    F -- Yes --> G["Block Release (exit 1) + Job Summary"]
+    F -- No --> H["Approve + Upload Evidence Artifact"]
 ```
 
 ---
 
 ## Sample Output
 
-### Real Demo Run — Email Validation Gate (Apple M3 Pro, 18 GB)
+### Real Demo Run — 3-Stage Email Validation Gate (Apple M3 Pro, 18 GB)
 
-Captured live from [`demo/evidence/EVIDENCE.md`](demo/evidence/EVIDENCE.md) using `mlx-community/DeepSeek-Prover-V2-7B-4bit` *(cached load time: **1.89 s**)*:
+Captured live from [`demo/evidence/EVIDENCE.md`](demo/evidence/EVIDENCE.md) using `mlx-community/DeepSeek-Prover-V2-7B-4bit` *(cached load time: **2.78 s**)* and **Lean `4.37.1`**:
 
-| File | Contract Tests | Gate Status | Model Verdict | Speed |
+| File | Stage 1: Contract | Stage 2: Prover LLM | Stage 3: Lean 4 Spec | Gate Status |
 | --- | --- | --- | --- | --- |
-| [`demo/good_email_validator.py`](demo/good_email_validator.py) | `12/12` | **PASS** *(exit `0`)* | `PASS` | `25.97 tok/s` |
-| [`demo/bad_email_validator.py`](demo/bad_email_validator.py) | `3/12` | **FAIL** *(exit `1`)* | `FAIL` | `26.7 tok/s` |
+| [`demo/good_email_validator.py`](demo/good_email_validator.py) | `12/12` | `26.18 tok/s` | `PASSED` *(kernel, `1.35 s`)* | **PASS** *(exit `0`)* |
+| [`demo/bad_email_validator.py`](demo/bad_email_validator.py) | `3/12` | `26.5 tok/s` | `FAILED` *(rejected `sorry`)* | **FAIL** *(exit `1`)* |
 
 ```text
-$ .sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all
-Provider: mlx | Model: mlx-community/DeepSeek-Prover-V2-7B-4bit (load 1.89s)
-  [PASS] demo/good_email_validator.py (12/12 tests, 25.97 tok/s)
-  [FAIL] demo/bad_email_validator.py (3/12 tests, 26.7 tok/s)
+$ .sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all --require-lean
+Provider: mlx | Model: mlx-community/DeepSeek-Prover-V2-7B-4bit (load 2.78s)
+  [PASS] demo/good_email_validator.py (12/12 tests, 26.18 tok/s, lean=passed)
+  [FAIL] demo/bad_email_validator.py (3/12 tests, 26.5 tok/s, lean=failed)
 Evidence written to:
   - demo/evidence/email-validation-evidence.json
   - demo/evidence/EVIDENCE.md
@@ -342,15 +343,20 @@ Validated against [`configs/policy.schema.json`](configs/policy.schema.json):
 │   ├── README.md
 │   ├── good_email_validator.py
 │   ├── bad_email_validator.py
-│   ├── run_demo.py
+│   ├── lean/
+│   │   ├── good_email_spec.lean        # Pure Lean 4 spec, zero sorry (kernel-checked)
+│   │   └── bad_email_spec.lean         # Flawed spec with sorry (rejected by gate)
+│   ├── run_demo.py                     # 3-stage runner (contracts + LLM + Lean 4)
 │   └── evidence/
 │       ├── EVIDENCE.md
 │       └── email-validation-evidence.json
 ├── scripts/
-│   └── check_llm_fit.py                # Stdlib-only policy gate + swappable provider runner
+│   ├── check_llm_fit.py                # Stdlib-only policy gate + swappable provider runner
+│   └── verify_lean.py                  # Stdlib-only Lean 4 proof-hole & kernel verifier
 ├── tests/
 │   ├── test_check_llm_fit.py
-│   └── test_demo_validators.py
+│   ├── test_demo_validators.py
+│   └── test_verify_lean.py
 ├── cleanup.sh
 ├── pyproject.toml
 ├── CONTRIBUTING.md

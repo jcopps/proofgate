@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Run the proofgate email-validation demo (PASS vs FAIL) with any configured provider.
+"""Run the 3-stage proofgate email-validation demo end-to-end.
 
 Stages per candidate file:
   1. Deterministic contract checks against required email invariants.
-  2. Optional model analysis via `scripts/check_llm_fit.py`'s swappable provider
-     layer (`mlx` default, `ollama`, or `openai_compat`).
-  3. Writes reproducible evidence to `demo/evidence/` (JSON + Markdown report).
+  2. Optional open-source prover LLM analysis via `scripts/check_llm_fit.py`
+     (`mlx` default, `ollama`, or `openai_compat`).
+  3. Lean 4 verification via `scripts/verify_lean.py`:
+       - Checks the companion formal spec (`demo/lean/*_email_spec.lean`),
+         rejecting `sorry` / `admit` / `axiom` / `unsafe` and running the
+         Lean 4 kernel whenever `lean` is available.
+       - Also scans any fenced ```` ```lean4 ```` blocks returned by the LLM.
+
+Writes reproducible evidence to `demo/evidence/` (JSON + Markdown report).
 
 Exit code:
   0 if a single --target passes, or when running --all (comparison demo) and
@@ -33,6 +39,10 @@ from check_llm_fit import (  # noqa: E402
     resolve_target,
     run_provider_inference,
 )
+from verify_lean import (  # noqa: E402
+    verify_lean_file,
+    verify_markdown_lean_blocks,
+)
 
 TEST_CASES: list[tuple[str, bool]] = [
     ("alice@example.com", True),
@@ -48,6 +58,20 @@ TEST_CASES: list[tuple[str, bool]] = [
     ("a@b@c.com", False),
     ("alice@example.c", False),
 ]
+
+COMPANION_LEAN_SPECS: dict[str, Path] = {
+    "good_email_validator.py": Path("demo/lean/good_email_spec.lean"),
+    "bad_email_validator.py": Path("demo/lean/bad_email_spec.lean"),
+}
+
+
+def find_sandbox_lean(sandbox_dir: Path) -> str | None:
+    """Auto-detect an isolated Lean 4 binary inside `.sandbox-prover-v2/.lean4/`."""
+    lean_root = sandbox_dir.resolve() / ".lean4"
+    if not lean_root.exists():
+        return None
+    matches = sorted(lean_root.glob("lean-*/bin/lean"))
+    return str(matches[-1]) if matches else None
 
 
 def load_validator(path: Path):
@@ -105,9 +129,21 @@ def build_model_prompt(target: Path, code: str, contract: dict[str, Any]) -> str
     )
 
 
+def compute_gate_status(
+    contract: dict[str, Any],
+    lean_spec: dict[str, Any] | None,
+) -> str:
+    """Hard gate: both contract checks and companion Lean spec must pass (or skip cleanly)."""
+    if contract["status"] != "PASS":
+        return "FAIL"
+    if lean_spec and lean_spec["status"] == "failed":
+        return "FAIL"
+    return "PASS"
+
+
 def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
     lines = [
-        "# proofgate Demo Evidence: Email Validation Gate",
+        "# proofgate Demo Evidence: Email Validation Gate (3-Stage Pipeline)",
         "",
         f"- **Timestamp (UTC):** `{evidence['timestamp_utc']}`",
         f"- **Provider:** `{evidence['provider']}`",
@@ -115,26 +151,33 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
         f"- **Model load time:** `{evidence['load_seconds']} s`",
         f"- **Overall demo check:** `{evidence['overall_status']}`",
         "",
-        "| File | Contract Tests | Gate Status | Model Output Tokens | Speed |",
+        "| File | Stage 1: Contract | Stage 2: Prover LLM | Stage 3: Lean 4 Spec | Gate Status |",
         "| --- | --- | --- | --- | --- |",
     ]
     for item in evidence["targets"]:
         c = item["contract"]
         m = item["model_analysis"]
-        tok_cell = str(m["output_tokens"]) if m and "output_tokens" in m else "skipped"
-        tps_cell = f"{m['measured_tps']} tok/s" if m and "measured_tps" in m else "skipped"
+        ls = item.get("lean_spec")
+        llm_cell = f"{m['measured_tps']} tok/s" if m and "measured_tps" in m else "skipped"
+        if ls:
+            kernel_note = " (kernel)" if ls.get("kernel_checked") else " (static)"
+            lean_cell = f"`{ls['status'].upper()}`{kernel_note}"
+        else:
+            lean_cell = "skipped"
         lines.append(
-            f"| `{item['file']}` | {c['passed_count']}/{c['total']} | **{item['gate_status']}** | {tok_cell} | {tps_cell} |"
+            f"| `{item['file']}` | {c['passed_count']}/{c['total']} | {llm_cell} | {lean_cell} | **{item['gate_status']}** |"
         )
     for item in evidence["targets"]:
         c = item["contract"]
         m = item["model_analysis"]
+        ls = item.get("lean_spec")
+        lm = item.get("lean_model_blocks")
         lines.extend(
             [
                 "",
                 f"## `{item['file']}` — **{item['gate_status']}**",
                 "",
-                "### Failing Contract Cases",
+                "### Stage 1: Failing Contract Cases",
             ]
         )
         failed = [r for r in c["cases"] if not r["passed"]]
@@ -149,7 +192,7 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
             lines.extend(
                 [
                     "",
-                    f"### Model Output (`{m['measured_tps']} tok/s`, `{m['gen_seconds']} s`)",
+                    f"### Stage 2: Prover LLM Output (`{m['measured_tps']} tok/s`, `{m['gen_seconds']} s`)",
                     "",
                     "````text",
                     m["output"],
@@ -157,12 +200,38 @@ def write_markdown_summary(evidence: dict[str, Any], out_path: Path) -> None:
                 ]
             )
         elif m and m.get("reason"):
-            lines.extend(["", f"### Model Error", f"- {m['reason']}"])
-    out_path.write_text("\n".join(lines) + "\n")
+            lines.extend(["", "### Stage 2: Prover LLM Error", f"- {m['reason']}"])
+
+        if ls:
+            lines.extend(
+                [
+                    "",
+                    f"### Stage 3: Lean 4 Spec Verification — `{ls['status'].upper()}`",
+                    f"- **Spec file:** `{ls['source']}`",
+                    f"- **Kernel checked:** `{ls.get('kernel_checked', False)}`",
+                ]
+            )
+            if ls.get("elapsed_seconds") is not None:
+                lines.append(f"- **Compile time:** `{ls['elapsed_seconds']} s`")
+            if ls.get("forbidden_tokens"):
+                lines.append(f"- **Forbidden tokens:** `{', '.join(ls['forbidden_tokens'])}`")
+            if ls.get("reason"):
+                lines.append(f"- **Detail:** {ls['reason']}")
+        if lm and lm.get("blocks_found", 0) > 0:
+            lines.extend(
+                [
+                    "",
+                    f"#### LLM-Generated Lean 4 Block Check — `{lm['status'].upper()}`",
+                ]
+            )
+            for blk in lm.get("results", []):
+                detail = blk.get("reason") or "passed"
+                lines.append(f"- `{blk['source']}`: `{blk['status'].upper()}` — {detail}")
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run proofgate email validation demo.")
+    parser = argparse.ArgumentParser(description="Run proofgate 3-stage email validation demo.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--all", action="store_true", help="Run both good and bad examples.")
     group.add_argument("--target", type=Path, help="Run gate against a single validator file.")
@@ -195,7 +264,7 @@ def main() -> int:
         "--sandbox-dir",
         type=Path,
         default=Path(".sandbox-prover-v2"),
-        help="Isolated sandbox directory containing .hf_cache (mlx only).",
+        help="Isolated sandbox directory containing .hf_cache and optional .lean4.",
     )
     parser.add_argument(
         "--max-tokens",
@@ -206,7 +275,23 @@ def main() -> int:
     parser.add_argument(
         "--contract-only",
         action="store_true",
-        help="Run only deterministic contract checks (skip model inference).",
+        help="Skip prover LLM inference (still runs Stage 1 contracts and Stage 3 Lean checks).",
+    )
+    parser.add_argument(
+        "--skip-lean",
+        action="store_true",
+        help="Skip Stage 3 Lean 4 verification.",
+    )
+    parser.add_argument(
+        "--lean-bin",
+        type=str,
+        default=None,
+        help="Explicit path to the `lean` executable (auto-detects sandbox .lean4 if present).",
+    )
+    parser.add_argument(
+        "--require-lean",
+        action="store_true",
+        help="Fail Stage 3 if `lean` binary is not installed.",
     )
     parser.add_argument(
         "--evidence-dir",
@@ -223,6 +308,7 @@ def main() -> int:
         base_url=args.base_url,
         api_key_env=args.api_key_env,
     )
+    lean_bin = args.lean_bin or find_sandbox_lean(args.sandbox_dir)
 
     targets = (
         [Path("demo/good_email_validator.py"), Path("demo/bad_email_validator.py")]
@@ -246,8 +332,9 @@ def main() -> int:
 
     results = []
     for target in targets:
-        code = target.read_text()
+        code = target.read_text(encoding="utf-8")
         contract = run_contract_checks(target)
+
         model_analysis = None
         if not args.contract_only:
             prompt = build_model_prompt(target, code, contract)
@@ -262,12 +349,34 @@ def main() -> int:
                 loaded_mlx=loaded_mlx,
             )
             model_analysis["prompt"] = prompt
+
+        lean_spec = None
+        lean_model_blocks = None
+        if not args.skip_lean:
+            spec_path = COMPANION_LEAN_SPECS.get(target.name)
+            if spec_path and spec_path.exists():
+                lean_spec = verify_lean_file(
+                    spec_path,
+                    lean_bin=lean_bin,
+                    require_lean=args.require_lean,
+                )
+            if model_analysis and model_analysis.get("status") == "passed":
+                lean_model_blocks = verify_markdown_lean_blocks(
+                    model_analysis.get("output", ""),
+                    label=f"{target.name}:llm",
+                    lean_bin=lean_bin,
+                    require_lean=args.require_lean,
+                )
+
+        gate_status = compute_gate_status(contract, lean_spec)
         results.append(
             {
                 "file": str(target),
-                "gate_status": contract["status"],
+                "gate_status": gate_status,
                 "contract": contract,
                 "model_analysis": model_analysis,
+                "lean_spec": lean_spec,
+                "lean_model_blocks": lean_model_blocks,
             }
         )
 
@@ -294,18 +403,20 @@ def main() -> int:
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     json_path = args.evidence_dir / "email-validation-evidence.json"
     md_path = args.evidence_dir / "EVIDENCE.md"
-    json_path.write_text(json.dumps(evidence, indent=2) + "\n")
+    json_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     write_markdown_summary(evidence, md_path)
 
     if args.contract_only:
-        print("Contract-only mode (model inference skipped)")
+        print("Contract + Lean mode (model inference skipped)")
     else:
         print(f"Provider: {resolved['provider']} | Model: {resolved['model']} (load {load_seconds}s)")
     for r in results:
         c = r["contract"]
         m = r["model_analysis"]
+        ls = r["lean_spec"]
         speed = f", {m['measured_tps']} tok/s" if m and "measured_tps" in m else ""
-        print(f"  [{r['gate_status']}] {r['file']} ({c['passed_count']}/{c['total']} tests{speed})")
+        lean_tag = f", lean={ls['status']}" if ls else ""
+        print(f"  [{r['gate_status']}] {r['file']} ({c['passed_count']}/{c['total']} tests{speed}{lean_tag})")
     print(f"Evidence written to:\n  - {json_path}\n  - {md_path}")
     return exit_code
 

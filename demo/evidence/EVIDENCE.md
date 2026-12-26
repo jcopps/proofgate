@@ -1,21 +1,22 @@
-# proofgate Demo Evidence: Email Validation Gate
+# proofgate Demo Evidence: Email Validation Gate (3-Stage Pipeline)
 
-- **Timestamp (UTC):** `2026-12-26T09:36:17Z`
+- **Timestamp (UTC):** `2026-12-26T10:10:22Z`
+- **Provider:** `mlx`
 - **Model:** `mlx-community/DeepSeek-Prover-V2-7B-4bit`
-- **Model load time:** `1.89 s`
+- **Model load time:** `2.78 s`
 - **Overall demo check:** `PASS (expected good=PASS and bad=FAIL)`
 
-| File | Contract Tests | Gate Status | Model Output Tokens | Speed |
+| File | Stage 1: Contract | Stage 2: Prover LLM | Stage 3: Lean 4 Spec | Gate Status |
 | --- | --- | --- | --- | --- |
-| `demo/good_email_validator.py` | 12/12 | **PASS** | 321 | 25.97 tok/s |
-| `demo/bad_email_validator.py` | 3/12 | **FAIL** | 246 | 26.7 tok/s |
+| `demo/good_email_validator.py` | 12/12 | 26.18 tok/s | `PASSED` (kernel) | **PASS** |
+| `demo/bad_email_validator.py` | 3/12 | 26.5 tok/s | `FAILED` (static) | **FAIL** |
 
 ## `demo/good_email_validator.py` — **PASS**
 
-### Failing Contract Cases
+### Stage 1: Failing Contract Cases
 - None — all 12 edge cases passed.
 
-### Model Output (`25.97 tok/s`, `12.36 s`)
+### Stage 2: Prover LLM Output (`26.18 tok/s`, `12.26 s`)
 
 ````text
 ### 1. GATE VERDICT: PASS
@@ -41,9 +42,17 @@ theorem is_valid_email_correct (email : String) : is_valid_email email ↔ _
 - The
 ````
 
+### Stage 3: Lean 4 Spec Verification — `PASSED`
+- **Spec file:** `demo/lean/good_email_spec.lean`
+- **Kernel checked:** `True`
+- **Compile time:** `1.35 s`
+
+#### LLM-Generated Lean 4 Block Check — `FAILED`
+- `good_email_validator.py:llm#block-1`: `FAILED` — lean exited with code 1
+
 ## `demo/bad_email_validator.py` — **FAIL**
 
-### Failing Contract Cases
+### Stage 1: Failing Contract Cases
 - `'@'` → expected `False`, got `True`
 - `'alice@'` → expected `False`, got `True`
 - `'@example.com'` → expected `False`, got `True`
@@ -54,7 +63,7 @@ theorem is_valid_email_correct (email : String) : is_valid_email email ↔ _
 - `'a@b@c.com'` → expected `False`, got `True`
 - `'alice@example.c'` → expected `False`, got `True`
 
-### Model Output (`26.7 tok/s`, `9.21 s`)
+### Stage 2: Prover LLM Output (`26.5 tok/s`, `9.28 s`)
 
 ````text
 ### 1. GATE VERDICT: FAIL
@@ -73,3 +82,12 @@ theorem bad_email_validator_fails (email : String) :
 
 This theorem states that the `is_valid_email` function correctly implements the invariant that an email is valid if and only if the `@` symbol is present in the string. The `is_valid_email` function does not correctly validate the domain, TLD, etc., as required for a valid email address.
 ````
+
+### Stage 3: Lean 4 Spec Verification — `FAILED`
+- **Spec file:** `demo/lean/bad_email_spec.lean`
+- **Kernel checked:** `False`
+- **Forbidden tokens:** `sorry`
+- **Detail:** Rejected unverified/unsafe Lean token(s): sorry
+
+#### LLM-Generated Lean 4 Block Check — `FAILED`
+- `bad_email_validator.py:llm#block-1`: `FAILED` — Rejected unverified/unsafe Lean token(s): sorry
