@@ -35,6 +35,27 @@ Captured live from [`demo/evidence/EVIDENCE.md`](demo/evidence/EVIDENCE.md) usin
 | [`demo/good_email_validator.py`](demo/good_email_validator.py) | `12/12` | `26.18 tok/s` | `PASSED` *(kernel, `1.35 s`)* | **PASS** *(exit `0`)* |
 | [`demo/bad_email_validator.py`](demo/bad_email_validator.py) | `3/12` | `26.5 tok/s` | `FAILED` *(rejected `sorry`)* | **FAIL** *(exit `1`)* |
 
+#### Input-by-Input Demo Results
+
+Every input below is tested against both Python validators and kernel-checked in [`demo/lean/good_email_spec.lean`](demo/lean/good_email_spec.lean) (Lean `4.37.1`, zero `sorry`):
+
+| Input | Expected | `good_email_validator.py` | `bad_email_validator.py` | Lean 4 Theorem (`good_email_spec.lean`) |
+| --- | --- | --- | --- | --- |
+| `'alice@example.com'` | `True` | `True` (PASS) | `True` (PASS) | `valid_simple` |
+| `'alice.smith+tag@sub.example.org'` | `True` | `True` (PASS) | `True` (PASS) | `valid_subaddress` |
+| `''` | `False` | `False` (PASS) | `False` (PASS) | `rejects_empty` |
+| `'@'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_bare_at` |
+| `'alice@'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_missing_domain` |
+| `'@example.com'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_missing_local` |
+| `'alice@localhost'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_no_tld_dot` |
+| `'alice@example..com'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_double_dot` |
+| `'alice@.example.com'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_leading_domain_dot` |
+| `'alice smith@example.com'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_whitespace` |
+| `'a@b@c.com'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_multiple_at` |
+| `'alice@example.c'` | `False` | `False` (PASS) | `True` (FAIL) | `rejects_short_tld` |
+
+*(Plus two universal theorems proved in Lean 4 for all character lists: `requires_single_at` and `rejects_any_whitespace`.)*
+
 ```text
 $ .sandbox-prover-v2/.venv/bin/python demo/run_demo.py --all --require-lean
 Provider: mlx | Model: mlx-community/DeepSeek-Prover-V2-7B-4bit (load 2.78s)
