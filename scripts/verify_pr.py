@@ -46,6 +46,7 @@ from check_llm_fit import (  # noqa: E402
     run_provider_inference,
 )
 from verify_lean import verify_markdown_lean_blocks  # noqa: E402
+from report_formats import write_standard_reports_from_pr_report  # noqa: E402
 
 DIFF_FILE_RE = re.compile(r"^\+\+\+ b/(.+)$")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -720,6 +721,8 @@ def main() -> int:
     parser.add_argument("--probes-json", type=Path, default=None, help="Optional pre-generated probes JSON (offline/testing).")
     parser.add_argument("--report-json", type=Path, default=Path("reports/pr-verification.json"))
     parser.add_argument("--report-md", type=Path, default=Path("reports/pr-verification.md"))
+    parser.add_argument("--sarif", type=Path, default=None, help="Optional SARIF v2.1.0 output path (GitHub Code Scanning / SonarQube).")
+    parser.add_argument("--junit-xml", type=Path, default=None, help="Optional JUnit XML output path (CI test tabs).")
     parser.add_argument("--emit-pytest", type=Path, default=Path("reports/test_proofgate_generated.py"))
     args = parser.parse_args()
 
@@ -815,6 +818,13 @@ def main() -> int:
 
     args.emit_pytest.parent.mkdir(parents=True, exist_ok=True)
     args.emit_pytest.write_text(generate_pytest_file(report, output_path=args.emit_pytest), encoding="utf-8")
+
+    if args.sarif or args.junit_xml:
+        write_standard_reports_from_pr_report(
+            report,
+            sarif_path=args.sarif,
+            junit_path=args.junit_xml,
+        )
 
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:

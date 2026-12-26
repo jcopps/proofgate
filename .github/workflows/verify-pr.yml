@@ -79,7 +79,17 @@ jobs:
             --verify-lean \
             --report-json reports/pr-verification.json \
             --report-md reports/pr-verification.md \
+            --sarif reports/proofgate.sarif \
+            --junit-xml reports/proofgate-junit.xml \
             --emit-pytest reports/test_proofgate_generated.py
+
+      # Optional: uncomment on repos with GitHub Code Scanning enabled to show
+      # PG010/PG020 findings inline on PR diffs and in the Security tab.
+      # - name: Upload SARIF to GitHub Code Scanning
+      #   if: always()
+      #   uses: github/codeql-action/upload-sarif@v3
+      #   with:
+      #     sarif_file: reports/proofgate.sarif
 
       - name: Upload PR verification evidence and generated regression tests
         if: always()
@@ -89,5 +99,7 @@ jobs:
           path: |
             reports/pr-verification.json
             reports/pr-verification.md
+            reports/proofgate.sarif
+            reports/proofgate-junit.xml
             reports/test_proofgate_generated.py
           if-no-files-found: warn

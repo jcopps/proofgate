@@ -29,6 +29,61 @@ flowchart LR
 
 ---
 
+## Stages of Proof (0 → 5)
+
+`proofgate` never trusts an LLM to approve code on its own. Every stage adds an independent layer of assurance:
+
+```mermaid
+flowchart LR
+    S0["Stage 0: Pre-Flight Policy\n(check_llm_fit.py)"] --> S1["Stage 1: Scope & Risk\n(AST / Diff Analysis)"]
+    S1 --> S2["Stage 2: Scenario & Spec Discovery\n(Open-Source Prover LLM)"]
+    S2 --> S3["Stage 3: Executable Proof\n(Contracts, Subprocess Probes & Fuzzing)"]
+    S3 --> S4["Stage 4: Formal Proof\n(Lean 4 Proof-Hole Scan + Kernel)"]
+    S4 --> S5["Stage 5: Standard Reports\n(SARIF, JUnit XML, JSON, MD, pytest)"]
+```
+
+| Stage | What It Proves / Checks | Script / Entry Point | Hard Gate (`exit 1`)? |
+| --- | --- | --- | --- |
+| **Stage 0 — Pre-Flight Hardware & License Policy** | Chosen model fits CI hardware (RAM %, context cap, est. tok/s) and matches `allowed_licenses` *before* downloading weights. | [`scripts/check_llm_fit.py`](scripts/check_llm_fit.py) (`llmfit`) | **Yes** (policy breach or disallowed license) |
+| **Stage 1 — Diff Scope & Risk Ranking** | Finds added/modified functions from a PR diff (`--git-diff` / `--diff` / `--file`), detects languages, and ranks by complexity/risk. | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_target.py`](scripts/verify_target.py) | N/A *(selects verification scope)* |
+| **Stage 2 — Scenario, Invariant & Spec Discovery** | Uses a swappable LLM (`mlx` default, `ollama`, `openai_compat`) to propose edge-case probes, invariants, fuzz tests, and Lean 4 specs. | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_target.py`](scripts/verify_target.py) | **Yes** in `verify_pr.py` if 0 executable probes are produced *(no silent `PASS`)* |
+| **Stage 3 — Executable Verification (Real Code)** | Runs contract tests, AST-validated probes in an isolated `python -I` subprocess with timeout, and optional fuzzing (`hypothesis`, `node --test`, `go test`). | [`scripts/verify_pr.py`](scripts/verify_pr.py) · [`scripts/verify_target.py`](scripts/verify_target.py) · [`demo/run_demo.py`](demo/run_demo.py) | **Yes** *(counterexample, crash, or timeout)* |
+| **Stage 4 — Formal Proof (Lean 4)** | Rejects proof holes/bypasses (`sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, `implemented_by`, `@[extern]`), runs the Lean 4 kernel when installed, and supports closed-loop repair (`--repair-retries 1..3`). | [`scripts/verify_lean.py`](scripts/verify_lean.py) · [`scripts/verify_target.py`](scripts/verify_target.py) | **Yes** *(forbidden token, compiler error, or missing `lean` with `--require-lean`)* |
+| **Stage 5 — Standard Reports & Regressions** | Emits **SARIF v2.1.0**, **JUnit XML**, JSON, Markdown (`$GITHUB_STEP_SUMMARY`), and a runnable **`pytest`** regression suite. | [`scripts/report_formats.py`](scripts/report_formats.py) | Artifact output |
+
+---
+
+## Standardized Reports (SARIF v2.1.0 & JUnit XML)
+
+Like **Ruff**, **Semgrep**, **CodeQL**, and **SonarQube**, `proofgate` can emit industry-standard reports via [`scripts/report_formats.py`](scripts/report_formats.py) (stdlib-only):
+
+```bash
+python3 scripts/verify_pr.py \
+  --git-diff origin/main...HEAD \
+  --verify-lean \
+  --sarif reports/proofgate.sarif \
+  --junit-xml reports/proofgate-junit.xml \
+  --emit-pytest reports/test_proofgate_generated.py
+```
+
+- **SARIF v2.1.0 (`--sarif`):** Works natively with **GitHub Code Scanning** (inline PR annotations + Security tab via `github/codeql-action/upload-sarif`), **SonarQube** external issue import, **VS Code SARIF Viewer**, and **DefectDojo**. Sample: [`demo/evidence/pr-pricing-bug.sarif`](demo/evidence/pr-pricing-bug.sarif).
+- **JUnit XML (`--junit-xml`):** Works natively with **GitHub Actions**, **GitLab CI**, **Jenkins**, **Azure DevOps**, and **CircleCI** test tabs. Sample: [`demo/evidence/pr-pricing-bug.junit.xml`](demo/evidence/pr-pricing-bug.junit.xml).
+
+### Rule ID Catalog (`PGxxx`)
+
+| Rule ID | Name | Default Level | Meaning |
+| --- | --- | --- | --- |
+| `PG001` | `PolicyThresholdFailed` | `error` | `llmfit` RAM, fit level, or tok/s threshold breached |
+| `PG002` | `LicenseNotAllowed` | `error` | Model license not in `allowed_licenses` |
+| `PG010` | `InvariantViolation` | `error` | Executable probe violated its invariant (counterexample found) |
+| `PG011` | `ProbeRuntimeFailure` | `error` | Unexpected exception, crash, or timeout during probe |
+| `PG012` | `NoExecutableProbes` | `warning` | Model produced no executable probes (refused silent `PASS`) |
+| `PG020` | `LeanForbiddenToken` | `error` | Lean 4 spec/proof contains `sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, etc. |
+| `PG021` | `LeanKernelError` | `error` | Lean 4 compiler/kernel rejected the theorem or proof |
+| `PG030` | `ContractTestFailed` | `error` | Deterministic contract edge-case test failed |
+
+---
+
 ## End-to-End Verification on *Any* PR (`scripts/verify_pr.py`)
 
 No hand-written per-file tests required. Point `verify_pr.py` at **any git diff or Python file** (simple or complex):
